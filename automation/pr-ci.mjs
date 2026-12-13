@@ -8,10 +8,22 @@ const trustedBranch = "main";
 const trustedRef = `refs/heads/${trustedBranch}`;
 const packagePaths = /^(?:plugin\/|scripts\/|gateway\/|host\/|account-gateway\/|device-pairing\/|tailscale-owner\/|automation\/|test\/|\.github\/|docs\/assets\/|docs\/releases\.md$|README\.md$|rust-toolchain\.toml$)/;
 
-export function needsPackaging(files, labels, complete) {
+// The browser host end-to-end test runs Lattice behind the gateway on Ubuntu; it
+// is needed where the kit's host code, the gateway or the test itself changes.
+const hostPaths = /^(?:host\/|gateway\/|scripts\/package\.sh$|test\/e2e\/)/;
+
+function touches(files, labels, complete, paths) {
   return !complete || labels.some(({ name }) => name === "full-ci") ||
     files.some(({ filename, previous_filename }) => [filename, previous_filename].some((path) =>
-      typeof path === "string" && packagePaths.test(path)));
+      typeof path === "string" && paths.test(path)));
+}
+
+export function needsPackaging(files, labels, complete) {
+  return touches(files, labels, complete, packagePaths);
+}
+
+export function needsHostEndToEnd(files, labels, complete) {
+  return touches(files, labels, complete, hostPaths);
 }
 
 async function isCurrentMain(api, env) {
@@ -46,6 +58,7 @@ export async function plan(api, request, env) {
     throw new Error("PR changed while planning.");
   }
   const packaging = needsPackaging(files, pull.labels, complete);
+  const hostEndToEnd = needsHostEndToEnd(files, pull.labels, complete);
   if (!await hostKitLayout(api, request.head)) {
     throw new Error("This PR predates the Linux host kit. Rebase it onto main.");
   }
@@ -54,6 +67,7 @@ export async function plan(api, request, env) {
     `head=${request.head}`,
     `number=${request.number}`,
     `packaging=${packaging}`,
+    `host_e2e=${hostEndToEnd}`,
     "layout=host-kit",
     "",
   ].join("\n"));
@@ -74,9 +88,12 @@ export async function publish(api, request, env) {
     console.log("Main changed. Queue verification of the current PR head from the new main.");
     return;
   }
+  // A skipped browser host test is fine only where the plan did not select it.
+  const hostPassed = env.HOST_E2E_RESULT === "success" ||
+    (env.HOST_E2E_REQUIRED !== "true" && env.HOST_E2E_RESULT === "skipped");
   // A check created with GITHUB_TOKEN can land on a superseded workflow
   // run. A commit status belongs to the verified SHA across all reruns.
-  const passed = env.VERIFY_RESULT === "success";
+  const passed = env.VERIFY_RESULT === "success" && hostPassed;
   await api(`/statuses/${request.head}`, {
     method: "POST",
     body: {

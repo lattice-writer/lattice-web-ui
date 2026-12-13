@@ -109,7 +109,9 @@ test("a paired phone reaches Lattice, and revoking it cuts it off", async () => 
   await dialog.getByRole("button", { name: "Pair a device" }).click();
   const { url: link } = await (await created).json();
   await dialog.locator(".phone-pair img").waitFor();
-  assert.match(link, new RegExp(`^${origin.replace(/[.]/g, "\\.")}/__gateway/pair#[0-9a-f]{48}$`));
+  // The message names no value: a failure must not print the one-time pairing link.
+  assert.ok(new RegExp(`^${origin.replace(/[.]/g, "\\.")}/__gateway/pair#[0-9a-f]{48}$`).test(link),
+    "the invite is a pairing link on the workspace origin");
   await shot(ownerPage, "e2e-phone-dialog");
 
   const phone = await context({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -123,7 +125,7 @@ test("a paired phone reaches Lattice, and revoking it cuts it off", async () => 
   await phonePage.getByRole("button", { name: "Connect this device" }).click();
   await phonePage.waitForURL(`${origin}/`);
   const bridge = await bridgeOpened;
-  assert.match(bridge.url(), /^wss:\/\/[^/]+\/__lattice_bridge\?/, "the phone reached Lattice's bridge through the gateway");
+  assert.ok(/^wss:\/\/[^/]+\/__lattice_bridge\?/.test(bridge.url()), "the phone reached Lattice's bridge through the gateway");
   await phonePage.waitForFunction(() => window.__LATTICE_BROWSER_RUNTIME__ === true, null, { timeout: 30_000 });
   await shot(phonePage, "e2e-phone");
 
@@ -150,8 +152,11 @@ test("the owner finds Phone and app in Lattice's Settings", async () => {
   assert.equal(await page.locator(".settings-nav > :last-child").getAttribute("data-lattice-gateway"), "settings-group", "after Lattice's own groups");
   await shot(page, "e2e-settings-entry");
   await item.click();
-  await page.locator("[data-lattice-gateway=phone] .ui-settings-group").first().waitFor({ timeout: 30_000 });
-  await page.waitForTimeout(800); // the dialog's rise
+  // Opened from Settings, the page takes Settings' own content pane (the gateway's mount),
+  // not the dialog that opens from elsewhere. Lattice's own groups stay in the modal, hidden
+  // while the page is open, so the wait names the page element itself.
+  await page.locator('.settings-modal[data-gateway-page="phone"] [data-gateway-page="phone"] .ui-settings-group').first().waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(800); // the page's rise
   await shot(page, "e2e-settings-phone");
   await ctx.close();
 });
