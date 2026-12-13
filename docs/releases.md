@@ -87,6 +87,13 @@ only publishes downloads. Each host is updated separately with `lattice-host`.
 - Protect `main` with required PRs, `Lattice CI passed`, and restrictions on
   force pushes and deletion. Use short-lived branches and let GitHub delete
   them after merge.
+- In Actions policies, allow `pull_request_target` for
+  `.github/workflows/queue-pr-verification.yml` and
+  `.github/workflows/pr-review.yml` only. Keep PR code out of these jobs.
+  The queue dispatches the verifier on `main`. Only its publish job writes
+  the required commit status after checking the PR head and base again.
+  Keep GitHub Actions as the required source. To retry, run **PR verification**
+  from `main` with the PR number and its full head SHA.
 - Keep the existing `companion/*` tags. Releases up to v0.4.7 were built
   from them.
 - Keep agent proposals in draft PRs and AI reviews advisory. The required

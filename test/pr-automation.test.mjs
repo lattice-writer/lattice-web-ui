@@ -91,16 +91,18 @@ test("the required CI result belongs to current main and the exact open PR head"
   const api = (current = pull, currentBase = base) => async (path, options) => {
     if (path === "/git/ref/heads/main") return { object: { type: "commit", sha: currentBase } };
     if (path === "/pulls/2") return current;
-    assert.equal(path, "/check-runs");
+    assert.equal(path, `/statuses/${head}`);
     assert.equal(options.method, "POST");
     checks.push(options.body);
   };
 
   await publish(api(), headRequest, env);
-  assert.deepEqual(
-    checks.map(({ name, head_sha, conclusion }) => [name, head_sha, conclusion]),
-    [["Lattice CI passed", head, "success"]],
-  );
+  assert.deepEqual(checks, [{
+    context: "Lattice CI passed",
+    state: "success",
+    target_url: `https://github.com/${repo}/actions/runs/17`,
+    description: "PR verification passed",
+  }]);
   await assert.rejects(publish(api(), headRequest, { ...env, GITHUB_REF: "refs/tags/v0.4.0" }),
     /trusted main/);
   await plan(api(pull, head), headRequest, env);
@@ -112,8 +114,10 @@ test("the required CI result belongs to current main and the exact open PR head"
   await publish(api({ ...pull, base: { ...pull.base, repo: { full_name: "other/repo" } } }),
     headRequest, env);
   assert.equal(checks.length, 1);
-  await publish(api(), headRequest, { ...env, VERIFY_RESULT: "skipped" });
-  assert.equal(checks[1].conclusion, "failure");
+  for (const result of ["skipped", "failure", "cancelled", undefined]) {
+    await publish(api(), headRequest, { ...env, VERIFY_RESULT: result });
+  }
+  assert.deepEqual(checks.slice(1).map(({ state }) => state), ["failure", "failure", "failure", "failure"]);
 });
 
 test("GitHub API errors are bounded to status codes and prohibit redirects", async () => {
