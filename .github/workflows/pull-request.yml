@@ -128,7 +128,7 @@ jobs:
       ref: ${{ needs.plan.outputs.head }}
 
   publish:
-    name: Publish required check on PR head
+    name: Publish required status on PR head
     if: >-
       ${{ !cancelled()
       && github.repository == 'lattice-writer/lattice-web-ui'
@@ -139,7 +139,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      checks: write
+      statuses: write
       contents: read
       pull-requests: read
     steps:

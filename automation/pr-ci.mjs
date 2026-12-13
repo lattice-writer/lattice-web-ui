@@ -88,26 +88,19 @@ export async function publish(api, request, env) {
     console.log("Main changed. Queue verification of the current PR head from the new main.");
     return;
   }
-  const verified = ["success", "failure", "cancelled", "skipped"].includes(env.VERIFY_RESULT)
-    ? env.VERIFY_RESULT
-    : "failure";
   // A skipped browser host test is fine only where the plan did not select it.
   const hostPassed = env.HOST_E2E_RESULT === "success" ||
     (env.HOST_E2E_REQUIRED !== "true" && env.HOST_E2E_RESULT === "skipped");
-  const conclusion = verified === "success" && !hostPassed ? "failure" : verified;
-  await api("/check-runs", {
+  // A check created with GITHUB_TOKEN can land on a superseded workflow
+  // run. A commit status belongs to the verified SHA across all reruns.
+  const passed = env.VERIFY_RESULT === "success" && hostPassed;
+  await api(`/statuses/${request.head}`, {
     method: "POST",
     body: {
-      name: checkName,
-      head_sha: request.head,
-      status: "completed",
-      conclusion: conclusion === "skipped" ? "failure" : conclusion,
-      details_url: `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
-      external_id: `lattice-pr-${request.number}-${env.GITHUB_RUN_ID}`,
-      output: {
-        title: "Lattice-web-ui PR verification",
-        summary: `Deterministic verification: ${conclusion}. See the Actions run for test and packaging evidence.`,
-      },
+      context: checkName,
+      state: passed ? "success" : "failure",
+      target_url: `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
+      description: passed ? "PR verification passed" : "PR verification did not pass",
     },
   });
 }
