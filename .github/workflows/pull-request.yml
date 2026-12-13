@@ -30,6 +30,7 @@ jobs:
       head: ${{ steps.plan.outputs.head }}
       number: ${{ steps.plan.outputs.number }}
       packaging: ${{ steps.plan.outputs.packaging }}
+      host_e2e: ${{ steps.plan.outputs.host_e2e }}
       layout: ${{ steps.plan.outputs.layout }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -116,13 +117,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  host-e2e:
+    name: Browser host end to end
+    needs: plan
+    if: needs.plan.outputs.head != '' && needs.plan.outputs.host_e2e == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/host-e2e.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+
   publish:
     name: Publish required check on PR head
     if: >-
       ${{ !cancelled()
       && github.repository == 'lattice-writer/lattice-web-ui'
       && github.ref == 'refs/heads/main' }}
-    needs: [plan, verify]
+    needs: [plan, verify, host-e2e]
     outputs:
       requeue: ${{ steps.publish.outputs.requeue }}
     runs-on: ubuntu-24.04
@@ -142,6 +153,8 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           PR_HEAD_SHA: ${{ inputs.head_sha }}
           VERIFY_RESULT: ${{ needs.verify.result }}
+          HOST_E2E_RESULT: ${{ needs.host-e2e.result }}
+          HOST_E2E_REQUIRED: ${{ needs.plan.outputs.host_e2e }}
         run: node automation/pr-ci.mjs publish
 
   requeue:

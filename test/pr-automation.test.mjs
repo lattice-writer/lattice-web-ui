@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { needsPackaging, plan, publish } from "../automation/pr-ci.mjs";
+import { needsHostEndToEnd, needsPackaging, plan, publish } from "../automation/pr-ci.mjs";
 import { currentPull, githubApi, parsePullRequest, pullFiles } from "../automation/pr-github.mjs";
 import { formatReview, prepareReview, validateFindings } from "../automation/pr-review.mjs";
 
@@ -44,6 +44,17 @@ test("paginates bounded file metadata and selects packaging for incomplete data 
   assert.equal(needsPackaging([{ filename: "notes.md", previous_filename: "scripts/pack-plugin.mjs" }], [], true), true);
 });
 
+test("the browser host test is selected for host, gateway and packaging-script changes, and for incomplete data", () => {
+  assert.equal(needsHostEndToEnd([{ filename: "host/lattice-releases.json" }], [], true), true);
+  assert.equal(needsHostEndToEnd([{ filename: "gateway/src/app.rs" }], [], true), true);
+  assert.equal(needsHostEndToEnd([{ filename: "scripts/package.sh" }], [], true), true);
+  assert.equal(needsHostEndToEnd([{ filename: "test/e2e/tls-front.mjs" }], [], true), true);
+  assert.equal(needsHostEndToEnd([{ filename: "plugin/main.mjs" }], [], true), false);
+  assert.equal(needsHostEndToEnd([{ filename: "scripts/pack-plugin.mjs" }], [], true), false);
+  assert.equal(needsHostEndToEnd([{ filename: "notes.md" }], [], false), true);
+  assert.equal(needsHostEndToEnd([{ filename: "notes.md" }], [{ name: "full-ci" }], true), true);
+});
+
 test("planning requires the host kit layout and selects packaging from the changed files", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "lattice-pr-plan-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -70,9 +81,9 @@ test("planning requires the host kit layout and selects packaging from the chang
   await plan(api({ filename: "CONTRIBUTING.md" }), headRequest, env);
   await plan(api({ filename: "gateway/src/app.rs" }), headRequest, env);
   assert.equal(await readFile(env.GITHUB_OUTPUT, "utf8"),
-    `head=${head}\nnumber=2\npackaging=true\nlayout=host-kit\n` +
-    `head=${head}\nnumber=2\npackaging=false\nlayout=host-kit\n` +
-    `head=${head}\nnumber=2\npackaging=true\nlayout=host-kit\n`);
+    `head=${head}\nnumber=2\npackaging=true\nhost_e2e=true\nlayout=host-kit\n` +
+    `head=${head}\nnumber=2\npackaging=false\nhost_e2e=false\nlayout=host-kit\n` +
+    `head=${head}\nnumber=2\npackaging=true\nhost_e2e=true\nlayout=host-kit\n`);
 });
 
 test("the required CI result belongs to current main and the exact open PR head", async (t) => {
@@ -83,6 +94,7 @@ test("the required CI result belongs to current main and the exact open PR head"
   const env = {
     GITHUB_REPOSITORY: repo, GITHUB_REF: "refs/heads/main", GITHUB_SHA: base,
     GITHUB_RUN_ID: "17", VERIFY_RESULT: "success", GITHUB_OUTPUT: join(directory, "output"),
+    HOST_E2E_RESULT: "skipped", HOST_E2E_REQUIRED: "false",
   };
   const checks = [];
   const pull = {
@@ -114,6 +126,11 @@ test("the required CI result belongs to current main and the exact open PR head"
   assert.equal(checks.length, 1);
   await publish(api(), headRequest, { ...env, VERIFY_RESULT: "skipped" });
   assert.equal(checks[1].conclusion, "failure");
+  // Where the plan selected the browser host test, it gates the required check.
+  for (const result of ["skipped", "failure", "success"]) {
+    await publish(api(), headRequest, { ...env, HOST_E2E_REQUIRED: "true", HOST_E2E_RESULT: result });
+  }
+  assert.deepEqual(checks.slice(2).map(({ conclusion }) => conclusion), ["failure", "failure", "success"]);
 });
 
 test("GitHub API errors are bounded to status codes and prohibit redirects", async () => {

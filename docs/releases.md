@@ -33,6 +33,10 @@ leo1oel/lattice publishes, after checking it against the pin.
 1. In a PR, add the release to `host/lattice-releases.json`. Download the
    AppImage, compute its hash with `sha256sum`, and make it the `default`.
    Describe what you tried in the browser on that release.
+   The **Browser host end to end** job proves the pin: it installs the
+   default release on Ubuntu with `lattice-host`, runs the gateway behind
+   HTTPS and runs `test/e2e/browser-host.e2e.mjs` in Chromium. It runs on the
+   PR, and the release build runs it again before a prerelease is published.
 2. Release the kit, as described below.
 3. On each host, extract the new kit and run `./lattice-host update`. Lattice
    restarts on the new release. If it does not answer within 90 seconds,
@@ -55,7 +59,9 @@ bash scripts/package.sh
 
 To run the same checks on GitHub without publishing, open
 **Actions → Release → Run workflow** on `main` and choose **verify**. The
-verified bundle stays on that run for 14 days.
+verified bundle stays on that run for 14 days. The same run also runs the
+browser host job on the default branch, with its screenshots and service
+journals in the run's artifact.
 
 ## Publish a release
 

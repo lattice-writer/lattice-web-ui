@@ -120,10 +120,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  host-e2e:
+    name: Browser host end to end
+    needs: build
+    if: needs.build.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/host-e2e.yml
+    with:
+      ref: ${{ needs.build.outputs.commit }}
+
   publish-prerelease:
     name: Publish verified prerelease
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, host-e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

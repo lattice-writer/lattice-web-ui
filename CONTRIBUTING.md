@@ -41,12 +41,21 @@ project. For a change that switches projects, reconnects a session, or
 rearranges the editor, start with an unsaved line. Check the caret and verify
 the file in the original project after saving. Include the tested browser
 and viewport size in the PR. For a new Lattice pin, say which Lattice release
-notes you checked and what you tried through the gateway on that release.
+notes you checked. The browser host job below proves the pin behind the gateway,
+so a new pin is not accepted on a manual check alone.
 
 Target `main` and keep the PR to one change. Describe what it fixes, link the
 issue if there is one, and list what you tested, including skipped checks.
 For visible changes, include a screenshot or short recording. For changes to
 sign-in, pairing, or saved state, explain how existing installs are affected.
+
+The **Browser host end to end** job runs on a pull request that touches
+`host/`, `gateway/`, `scripts/package.sh` or `test/e2e/`. It builds the host
+kit from the commit under test, installs the pinned Lattice on Ubuntu with
+`lattice-host`, fronts the gateway with HTTPS and runs
+`test/e2e/browser-host.e2e.mjs` in Chromium at desktop and phone sizes. Its
+result is part of `Lattice CI passed`. Its screenshots and service journals
+are in the run's artifact, with tokens and pairing links removed.
 
 GitHub requires `Lattice CI passed` before merge. Maintainers squash changes
 into `main`, and GitHub deletes merged branches in this repository.

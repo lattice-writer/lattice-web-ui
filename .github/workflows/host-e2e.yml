@@ -1,0 +1,151 @@
+name: Browser host end to end
+
+# Proves a commit of the host kit on a real Ubuntu host: the kit is built from
+# that commit, installs the pinned Lattice with lattice-host, runs its three
+# systemd user services, and is driven through lattice-gateway in Chromium at
+# desktop and phone sizes. Called by pull-request.yml and release.yml; it runs
+# the commit it is given and needs no secrets.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build the host kit from and test
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to test (a full SHA; empty tests this branch's head)
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  browser-host:
+    name: Lattice behind lattice-gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ inputs.ref || github.sha }}
+      PLAYWRIGHT_VERSION: 1.66.0
+      PUBLIC_PORT: 18443
+      GATEWAY_PORT: 18490
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Verify the commit under test
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          printf 'EVIDENCE=%s\n' "$RUNNER_TEMP/host-e2e-evidence" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      - name: Install the host runtime
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            xvfb libwebkit2gtk-4.1-0 dbus dbus-user-session bubblewrap \
+            openssl latexmk texlive-latex-base
+          xvfb_path="$(command -v Xvfb)"
+          test -x "$xvfb_path"
+
+      - name: Install playwright-core and Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-package-lock "playwright-core@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright-core" install --with-deps chromium
+
+      - name: Build the host kit from this commit
+        run: |
+          cargo build --locked --release --manifest-path gateway/Cargo.toml
+          out="$RUNNER_TEMP/host-kit-build"
+          LATTICE_GATEWAY_BINARY="$PWD/gateway/target/release/lattice-gateway" bash scripts/package.sh "$out"
+          version="$(node automation/release-package.mjs version plugin/lattice-plugin.toml)"
+          kit="lattice-remote-host-$version"
+          mkdir -p "$RUNNER_TEMP/host-kit"
+          tar -xzf "$out/$kit-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/host-kit"
+          printf 'KIT=%s\n' "$RUNNER_TEMP/host-kit/$kit" >> "$GITHUB_ENV"
+          (cd "$out" && sha256sum --check SHA256SUMS)
+
+      - name: Enable lingering so the systemd user services run
+        run: |
+          uid="$(id -u)"
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$uid.service"
+          test -S "/run/user/$uid/bus"
+          {
+            printf 'XDG_RUNTIME_DIR=/run/user/%s\n' "$uid"
+            printf 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\n' "$uid"
+          } >> "$GITHUB_ENV"
+
+      - name: Install Lattice with the default pin
+        run: |
+          mkdir -p "$HOME/lattice-projects/e2e-paper" "$EVIDENCE"
+          printf '%s\n' '\documentclass{article}' '\begin{document}' 'Lattice end to end.' '\end{document}' \
+            > "$HOME/lattice-projects/e2e-paper/main.tex"
+          cd "$KIT"
+          ./lattice-host install --public-origin "https://127.0.0.1:$PUBLIC_PORT" \
+            --projects-root "$HOME/lattice-projects" 2>&1 | tee "$RUNNER_TEMP/install.log"
+
+      - name: Front the gateway with HTTPS
+        run: |
+          mkdir -p "$RUNNER_TEMP/tls"
+          node test/e2e/tls-front.mjs "$PUBLIC_PORT" "$GATEWAY_PORT" "$RUNNER_TEMP/tls" \
+            > "$RUNNER_TEMP/tls-front.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/tls-front.pid"
+          status="$(curl --silent --insecure --retry 30 --retry-connrefused --retry-delay 1 \
+            --output /dev/null --write-out '%{http_code}' "https://127.0.0.1:$PUBLIC_PORT/__gateway/login")"
+          test "$status" = 200
+
+      - name: Run the browser host end-to-end test
+        run: |
+          mkdir -p "$EVIDENCE/screenshots"
+          # Tailnet-only checks stay skipped: no LATTICE_E2E_TAILNET_ORIGIN is set.
+          LATTICE_E2E_ORIGIN="https://127.0.0.1:$PUBLIC_PORT" \
+          LATTICE_E2E_PROJECT="$HOME/lattice-projects/e2e-paper" \
+          LATTICE_E2E_SHOTS="$EVIDENCE/screenshots" \
+          PLAYWRIGHT_CORE="$RUNNER_TEMP/playwright/node_modules/playwright-core" \
+            node --test test/e2e/browser-host.e2e.mjs
+
+      # Uploads only after this step succeeds: text evidence is redacted before it leaves the runner.
+      - name: Collect journals and redact secrets
+        id: evidence
+        if: always()
+        run: |
+          mkdir -p "$EVIDENCE/journals"
+          for unit in lattice-display lattice-browser-host lattice-gateway; do
+            journalctl --user --no-pager -u "$unit.service" > "$EVIDENCE/journals/$unit.log" 2>&1 || true
+          done
+          cp "$RUNNER_TEMP/install.log" "$RUNNER_TEMP/tls-front.log" "$EVIDENCE/" 2>/dev/null || true
+          # The phone dialog's QR code encodes a one-time pairing link: drop that picture.
+          rm -f "$EVIDENCE/screenshots/e2e-phone-dialog.png"
+          node test/e2e/redact-evidence.mjs "$EVIDENCE"
+
+      - name: Stop the HTTPS front
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/tls-front.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/tls-front.pid")" 2>/dev/null || true
+          fi
+
+      - name: Upload screenshots and service journals
+        if: always() && steps.evidence.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: host-e2e-ubuntu-24.04
+          path: ${{ runner.temp }}/host-e2e-evidence
+          if-no-files-found: warn
+          retention-days: 14

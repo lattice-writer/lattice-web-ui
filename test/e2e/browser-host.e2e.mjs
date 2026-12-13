@@ -109,7 +109,9 @@ test("a paired phone reaches Lattice, and revoking it cuts it off", async () => 
   await dialog.getByRole("button", { name: "Pair a device" }).click();
   const { url: link } = await (await created).json();
   await dialog.locator(".phone-pair img").waitFor();
-  assert.match(link, new RegExp(`^${origin.replace(/[.]/g, "\\.")}/__gateway/pair#[0-9a-f]{48}$`));
+  // The message names no value: a failure must not print the one-time pairing link.
+  assert.ok(new RegExp(`^${origin.replace(/[.]/g, "\\.")}/__gateway/pair#[0-9a-f]{48}$`).test(link),
+    "the invite is a pairing link on the workspace origin");
   await shot(ownerPage, "e2e-phone-dialog");
 
   const phone = await context({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -123,7 +125,7 @@ test("a paired phone reaches Lattice, and revoking it cuts it off", async () => 
   await phonePage.getByRole("button", { name: "Connect this device" }).click();
   await phonePage.waitForURL(`${origin}/`);
   const bridge = await bridgeOpened;
-  assert.match(bridge.url(), /^wss:\/\/[^/]+\/__lattice_bridge\?/, "the phone reached Lattice's bridge through the gateway");
+  assert.ok(/^wss:\/\/[^/]+\/__lattice_bridge\?/.test(bridge.url()), "the phone reached Lattice's bridge through the gateway");
   await phonePage.waitForFunction(() => window.__LATTICE_BROWSER_RUNTIME__ === true, null, { timeout: 30_000 });
   await shot(phonePage, "e2e-phone");
 
