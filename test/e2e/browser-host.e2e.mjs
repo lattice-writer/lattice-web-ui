@@ -152,7 +152,16 @@ test("the owner finds Phone and app in Lattice's Settings", async () => {
   assert.equal(await page.locator(".settings-nav > :last-child").getAttribute("data-lattice-gateway"), "settings-group", "after Lattice's own groups");
   await shot(page, "e2e-settings-entry");
   await item.click();
-  await page.locator("[data-lattice-gateway=phone] .ui-settings-group").first().waitFor({ timeout: 30_000 });
+  try {
+    await page.locator("[data-lattice-gateway=phone] .ui-settings-group").first().waitFor({ timeout: 30_000 });
+  } catch (error) {
+    // Diagnostic: what the Settings page holds after the click, with no value from the page.
+    await shot(page, "e2e-settings-after-click");
+    const marks = await page.evaluate(() => [...document.querySelectorAll("[data-lattice-gateway]")]
+      .map((node) => `${node.tagName.toLowerCase()}[${node.getAttribute("data-lattice-gateway")}]`));
+    console.log(`settings after click: ${marks.join(" ") || "none"}`);
+    throw error;
+  }
   await page.waitForTimeout(800); // the dialog's rise
   await shot(page, "e2e-settings-phone");
   await ctx.close();
