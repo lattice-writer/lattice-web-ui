@@ -153,8 +153,9 @@ test("the owner finds Phone and app in Lattice's Settings", async () => {
   await shot(page, "e2e-settings-entry");
   await item.click();
   // Opened from Settings, the page takes Settings' own content pane (the gateway's mount),
-  // not the dialog that opens from elsewhere, so the Settings modal carries the page marker.
-  await page.locator('.settings-modal[data-gateway-page="phone"] .ui-settings-group').first().waitFor({ timeout: 30_000 });
+  // not the dialog that opens from elsewhere. Lattice's own groups stay in the modal, hidden
+  // while the page is open, so the wait names the page element itself.
+  await page.locator('.settings-modal[data-gateway-page="phone"] [data-gateway-page="phone"] .ui-settings-group').first().waitFor({ timeout: 30_000 });
   await page.waitForTimeout(800); // the page's rise
   await shot(page, "e2e-settings-phone");
   await ctx.close();
