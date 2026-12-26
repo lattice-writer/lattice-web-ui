@@ -250,6 +250,8 @@ test("the Agent loads from its own origin through the gateway", { skip: (!proces
   // On the tailnet the owner needs no sign-in.
   if (!tailnet) await signInAsOwner(page);
   await openProject(page, tailnet || origin);
+  const frame = page.frameLocator(`iframe[src^="${agentOrigin}/"]`);
+  const panelText = () => frame.locator("body").innerText({ timeout: 5_000 }).catch((reason) => `unreadable: ${reason.message}`);
   try {
     // Control+Alt+3 closes the panel only when it is on screen; one mounted behind
     // another tab comes forward.
@@ -257,14 +259,35 @@ test("the Agent loads from its own origin through the gateway", { skip: (!proces
     await page.locator(".synara-frame-shell[data-ready]:visible").first().waitFor({ timeout: 90_000 });
     // bubblewrap is optional. Without it the Agent runs, and says it is not sandboxed.
     if (process.env.LATTICE_E2E_UNSANDBOXED) await page.locator(".agent-guard-notice").first().waitFor({ timeout: 10_000 });
-    const frame = page.frameLocator(`iframe[src^="${agentOrigin}/"]`);
     await frame.getByRole("textbox").first().waitFor({ timeout: 40_000 });
     if (process.env.LATTICE_E2E_AGENT_TURN) {
       // Runs one turn with the host's signed-in agent CLI. The project's thread
       // keeps earlier turns, so look for an answer after the newest prompt.
       const prompt = `Reply with exactly the word GATEWAY-OK and nothing else. Do not read or edit any files. (${Date.now()})`;
+      // Lattice starts a chat with no history on Claude and refuses the send where
+      // that CLI is missing, so the turn names Codex.
+      const picker = frame.getByRole("button", { name: "Change model and reasoning" });
+      const codex = frame.getByRole("tab", { name: "Codex", exact: true });
+      const search = frame.getByRole("searchbox", { name: "Search models" });
+      await picker.click();
+      await codex.click();
+      await frame.getByRole("tabpanel").getByRole("button").first().waitFor({ timeout: 40_000 });
+      await search.press("Enter");
+      // The effort slider keeps the picker open after a pick.
+      if (await search.isVisible()) await page.keyboard.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      // The picker reopens on the provider the next send will use.
+      await picker.click();
+      assert.equal(await codex.getAttribute("aria-selected"), "true");
+      await page.keyboard.press("Escape");
+      await search.waitFor({ state: "hidden" });
       await frame.getByRole("textbox").first().fill(prompt);
       await page.keyboard.press("Enter");
+      if (shots) {
+        // A notice about a send that went nowhere is gone before the wait below ends.
+        await page.waitForTimeout(2000);
+        writeFileSync(join(shots, "agent-panel-sent.txt"), await panelText());
+      }
       await assert.doesNotReject(async () => {
         for (let i = 0; i < 90; i++) {
           const lines = (await frame.locator("body").innerText()).split("\n").map((line) => line.trim());
@@ -276,12 +299,10 @@ test("the Agent loads from its own origin through the gateway", { skip: (!proces
       });
     }
   } catch (error) {
-    // Only the panel itself shows why a turn went nowhere; the run keeps no other copy.
+    // A send the panel refuses never reaches the Agent's logs.
     if (shots) {
       await shot(page, "e2e-agent-failure");
-      const panel = await page.frameLocator(`iframe[src^="${agentOrigin}/"]`).locator("body")
-        .innerText({ timeout: 5_000 }).catch((reason) => `unreadable: ${reason.message}`);
-      writeFileSync(join(shots, "agent-panel.txt"), panel);
+      writeFileSync(join(shots, "agent-panel.txt"), await panelText());
     }
     throw error;
   }

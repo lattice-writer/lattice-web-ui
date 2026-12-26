@@ -201,8 +201,9 @@ jobs:
           for unit in lattice-display lattice-browser-host lattice-gateway; do
             journalctl --user --no-pager -u "$unit.service" > "$EVIDENCE/journals/$unit.log" 2>&1 || true
           done
-          # The Agent service logs to files of its own, not to the journal.
-          find "$HOME/.local/share/lattice-host/state/lattice/data" -type f -path '*synara*/logs/*' -name '*.log' 2>/dev/null |
+          # Lattice and its Agent service log to files of their own, not to the journal.
+          find "$HOME/.local/share/lattice-host/state/lattice/data" -type f -name '*.log' \
+            \( -path '*/logs/lattice.log' -o -path '*/synara/lattice-logs/*' -o -path '*/synara/userdata/logs/*' \) 2>/dev/null |
             while read -r file; do
               mkdir -p "$EVIDENCE/agent"
               tail -n 300 "$file" > "$EVIDENCE/agent/$(basename "$file")"
