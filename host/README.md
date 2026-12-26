@@ -176,8 +176,9 @@ the session: that restarts Lattice headless.
 
 ## What else the gateway does, invisibly
 
-- **Lattice 0.19's page.** Lattice 0.40 takes the public address itself and
-  its page is served as it is. Lattice 0.19, kept for rollback, only starts at
+- **Lattice's page.** The gateway adds its own script and styles to the page.
+  Lattice 0.40 takes the public address itself, so none of its scripts are
+  rewritten. Lattice 0.19, kept for rollback, only starts at
   `http://127.0.0.1:18452`: the gateway rewrites ten loopback-only expressions
   in its scripts as it forwards them, and `install` and `update` refuse a
   release whose page differs from the pin. On 0.19, Lattice also asks for new
@@ -196,9 +197,11 @@ the session: that restarts Lattice headless.
   IndexedDB. Before each read it asks the gateway for the file's SHA-256: the
   same file costs one small request, and a new one comes over plain HTTP.
   The gateway answers only for signed-in browsers and only for projects in
-  the home folder. When a project has a `standalone` or `subfiles` document,
-  which Lattice may be showing instead of the main one, Lattice is asked as
-  before.
+  the home folder. Whenever it cannot be sure which PDF Lattice would send,
+  Lattice is asked as before: the project has a `standalone` or `subfiles`
+  document or has built a second root document here, a document's engine
+  changed since its last build, or one of the project's build records is a
+  link or cannot be read.
 
 ## Update and roll back
 
