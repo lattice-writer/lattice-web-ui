@@ -66,6 +66,12 @@ function fixture(t) {
     GIT_CONFIG_GLOBAL: "/dev/null",
   };
 
+  // These outrank `git -c user.*`, which the publisher signs with and then verifies on resume.
+  for (const role of ["AUTHOR", "COMMITTER"]) {
+    delete env[`GIT_${role}_NAME`];
+    delete env[`GIT_${role}_EMAIL`];
+  }
+
   mkdirSync(cwd);
   mkdirSync(bin);
   function git(...args) {

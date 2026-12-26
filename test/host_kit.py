@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import signal
 import stat
 import subprocess
@@ -151,7 +152,9 @@ class HostKitTest(unittest.TestCase):
         import subprocess
         self.assertEqual(self.install("--version", "0.19.0", "--projects-root", "~/papers", "--agent-origin", "https://w.example.ts.net:10000"), 0)
         self.assertIn("current/squashfs-root/AppRun --browser-host\n", self.launcher(), "0.19.0 knows neither flag")
-        self.assertIn(f"PATH={self.root / 'bin'}:", self.launcher(), "the no-op xdg-open comes first")
+        # Read it as the shell would: the inherited PATH may need quoting.
+        path = next(word for word in shlex.split(self.launcher(), comments=True) if word.startswith("PATH="))
+        self.assertTrue(path.startswith(f"PATH={self.root / 'bin'}:"), "the no-op xdg-open comes first")
         spool = self.root / "state/open-requests"
         self.assertEqual(stat.S_IMODE(spool.stat().st_mode), 0o700)
         bundled = self.root / "releases/0.19.0/squashfs-root/usr/bin/xdg-open"
