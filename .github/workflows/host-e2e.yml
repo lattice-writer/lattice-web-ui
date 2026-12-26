@@ -1,9 +1,10 @@
 name: Browser host end to end
 
 # Proves a commit of the host kit on a real Ubuntu host: the kit is built from
-# that commit, installs the pinned Lattice with lattice-host, runs its three
-# systemd user services, and is driven through lattice-gateway in Chromium at
-# desktop and phone sizes. Called by pull-request.yml and release.yml; it runs
+# that commit, installs the previous Lattice pin with lattice-host, updates to
+# the default one, runs its three systemd user services, is driven through
+# lattice-gateway in Chromium at desktop and phone sizes, shares its display
+# for Overleaf sign-in and rolls back. Called by pull-request.yml and release.yml; it runs
 # the commit it is given and needs no secrets.
 
 on:
@@ -39,6 +40,8 @@ jobs:
       PLAYWRIGHT_VERSION: 1.66.0
       PUBLIC_PORT: 18443
       GATEWAY_PORT: 18490
+      AGENT_PORT: 18444
+      CODEX_VERSION: 0.180.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -58,7 +61,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            xvfb libwebkit2gtk-4.1-0 dbus dbus-user-session bubblewrap \
+            xvfb libwebkit2gtk-4.1-0 dbus dbus-user-session x11vnc \
             openssl latexmk texlive-latex-base
           xvfb_path="$(command -v Xvfb)"
           test -x "$xvfb_path"
@@ -91,14 +94,49 @@ jobs:
             printf 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\n' "$uid"
           } >> "$GITHUB_ENV"
 
-      - name: Install Lattice with the default pin
+      # The Agent's CLI answers from a local stand-in: no model account is used.
+      - name: Install the Agent's CLI with a stand-in model
         run: |
-          mkdir -p "$HOME/lattice-projects/e2e-paper" "$EVIDENCE"
-          printf '%s\n' '\documentclass{article}' '\begin{document}' 'Lattice end to end.' '\end{document}' \
-            > "$HOME/lattice-projects/e2e-paper/main.tex"
+          # bubblewrap is optional: the run proves the Agent answers without it. Ubuntu's
+          # WebKitGTK package depends on it, so only dpkg can take it away, after the last apt run.
+          sudo dpkg --remove --force-depends bubblewrap
+          test ! -e /usr/bin/bwrap
+          npm install -g "@openai/codex@$CODEX_VERSION"
+          mkdir -p "$HOME/.codex"
+          printf '%s\n' 'model = "stand-in"' 'model_provider = "standin"' 'cli_auth_credentials_store = "file"' \
+            '' '[model_providers.standin]' 'name = "Local stand-in"' 'base_url = "http://127.0.0.1:18777/v1"' 'wire_api = "responses"' \
+            > "$HOME/.codex/config.toml"
+          printf 'sk-stand-in' | codex login --with-api-key
+          node test/e2e/model-stand-in.mjs 18777 > "$RUNNER_TEMP/model-stand-in.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/model-stand-in.pid"
+
+      # The previous pin first, so that update and rollback run on a real installation.
+      - name: Install Lattice with the previous pin
+        run: |
+          mkdir -p "$HOME/lattice-projects/e2e-paper" "$HOME/lattice-projects/e2e-notes" "$EVIDENCE"
+          for name in e2e-paper e2e-notes; do
+            printf '%s\n' '\documentclass{article}' '\begin{document}' "Lattice end to end: $name." '\end{document}' \
+              > "$HOME/lattice-projects/$name/main.tex"
+          done
           cd "$KIT"
-          ./lattice-host install --public-origin "https://127.0.0.1:$PUBLIC_PORT" \
+          ./lattice-host install --version 0.19.0 --public-origin "https://127.0.0.1:$PUBLIC_PORT" \
+            --agent-origin "https://127.0.0.1:$AGENT_PORT" \
             --projects-root "$HOME/lattice-projects" 2>&1 | tee "$RUNNER_TEMP/install.log"
+
+      - name: Update to the default pin
+        run: |
+          cd "$KIT"
+          ./lattice-host update --to 0.40.0 2>&1 | tee "$RUNNER_TEMP/update.log"
+          test "$(readlink "$HOME/.local/share/lattice-host/current")" = releases/0.40.0
+          pgrep -af -- '--browser-host --headless --browser-public-origin'
+          # Lattice itself now accepts the public origin's Host and no other. A stale
+          # entry is refused (410) only after the Host passed, so no session is made.
+          probe() {
+            curl --silent --output /dev/null --write-out '%{http_code}' -H "Host: $1" -H 'Sec-Fetch-Site: same-origin' \
+              'http://127.0.0.1:18452/__lattice_session?entry=none'
+          }
+          test "$(probe "127.0.0.1:$PUBLIC_PORT")" = 410
+          test "$(probe attacker.example)" = 403
 
       - name: Front the gateway with HTTPS
         run: |
@@ -109,16 +147,49 @@ jobs:
           status="$(curl --silent --insecure --retry 30 --retry-connrefused --retry-delay 1 \
             --output /dev/null --write-out '%{http_code}' "https://127.0.0.1:$PUBLIC_PORT/__gateway/login")"
           test "$status" = 200
+          node test/e2e/tls-front.mjs "$AGENT_PORT" "$((GATEWAY_PORT + 1))" "$RUNNER_TEMP/tls" \
+            > "$RUNNER_TEMP/tls-front-agent.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/tls-front-agent.pid"
 
       - name: Run the browser host end-to-end test
         run: |
           mkdir -p "$EVIDENCE/screenshots"
           # Tailnet-only checks stay skipped: no LATTICE_E2E_TAILNET_ORIGIN is set.
           LATTICE_E2E_ORIGIN="https://127.0.0.1:$PUBLIC_PORT" \
+          LATTICE_E2E_AGENT_ORIGIN="https://127.0.0.1:$AGENT_PORT" \
+          LATTICE_E2E_AGENT_TURN=1 \
+          LATTICE_E2E_UNSANDBOXED=1 \
           LATTICE_E2E_PROJECT="$HOME/lattice-projects/e2e-paper" \
+          LATTICE_E2E_SECOND="$HOME/lattice-projects/e2e-notes" \
           LATTICE_E2E_SHOTS="$EVIDENCE/screenshots" \
           PLAYWRIGHT_CORE="$RUNNER_TEMP/playwright/node_modules/playwright-core" \
-            node --test test/e2e/browser-host.e2e.mjs
+            node --test --test-concurrency=1 test/e2e/browser-host.e2e.mjs
+
+      # Ends the sharing with a signal, as a dropped SSH session would.
+      - name: Share the display for Overleaf sign-in, then go back headless
+        run: |
+          cd "$KIT"
+          # The log holds the one-time VNC password: it is neither printed nor uploaded.
+          ./lattice-host overleaf-login > "$RUNNER_TEMP/overleaf.log" 2>&1 &
+          login=$!
+          for _ in $(seq 90); do ss -ltn | grep -q '127.0.0.1:5999 ' && break; sleep 1; done
+          ss -ltn | grep '127.0.0.1:5999 '
+          pgrep -af -- '--browser-host --browser-public-origin'
+          if pgrep -af -- '--browser-host --headless'; then exit 1; fi
+          kill -HUP "$login"
+          wait "$login"
+          pgrep -af -- '--browser-host --headless --browser-public-origin'
+
+      - name: Roll back to the previous pin
+        run: |
+          cd "$KIT"
+          ./lattice-host rollback 2>&1 | tee "$RUNNER_TEMP/rollback.log"
+          test "$(readlink "$HOME/.local/share/lattice-host/current")" = releases/0.19.0
+          cd "$GITHUB_WORKSPACE"
+          LATTICE_E2E_ORIGIN="https://127.0.0.1:$PUBLIC_PORT" \
+          LATTICE_E2E_PROJECT="$HOME/lattice-projects/e2e-paper" \
+          PLAYWRIGHT_CORE="$RUNNER_TEMP/playwright/node_modules/playwright-core" \
+            node --test --test-name-pattern="the owner opens a project" test/e2e/browser-host.e2e.mjs
 
       # Uploads only after this step succeeds: text evidence is redacted before it leaves the runner.
       - name: Collect journals and redact secrets
@@ -129,17 +200,21 @@ jobs:
           for unit in lattice-display lattice-browser-host lattice-gateway; do
             journalctl --user --no-pager -u "$unit.service" > "$EVIDENCE/journals/$unit.log" 2>&1 || true
           done
-          cp "$RUNNER_TEMP/install.log" "$RUNNER_TEMP/tls-front.log" "$EVIDENCE/" 2>/dev/null || true
+          for log in install update rollback tls-front tls-front-agent model-stand-in; do
+            cp "$RUNNER_TEMP/$log.log" "$EVIDENCE/" 2>/dev/null || true
+          done
           # The phone dialog's QR code encodes a one-time pairing link: drop that picture.
           rm -f "$EVIDENCE/screenshots/e2e-phone-dialog.png"
           node test/e2e/redact-evidence.mjs "$EVIDENCE"
 
-      - name: Stop the HTTPS front
+      - name: Stop the HTTPS fronts and the model stand-in
         if: always()
         run: |
-          if [[ -f "$RUNNER_TEMP/tls-front.pid" ]]; then
-            kill "$(cat "$RUNNER_TEMP/tls-front.pid")" 2>/dev/null || true
-          fi
+          for pid in tls-front tls-front-agent model-stand-in; do
+            if [[ -f "$RUNNER_TEMP/$pid.pid" ]]; then
+              kill "$(cat "$RUNNER_TEMP/$pid.pid")" 2>/dev/null || true
+            fi
+          done
 
       - name: Upload screenshots and service journals
         if: always() && steps.evidence.outcome == 'success'

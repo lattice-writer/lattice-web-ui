@@ -3,7 +3,10 @@
 //   LATTICE_E2E_ORIGIN         a gateway reached from outside the tailnet (sign-in and pairing),
 //                              e.g. a second gateway on the same Lattice behind test/e2e/tls-front.mjs
 //   LATTICE_E2E_TAILNET_ORIGIN the Tailscale Serve/Funnel origin, reached from the owner's tailnet login
-//   LATTICE_E2E_AGENT_ORIGIN   the Agent origin that goes with LATTICE_E2E_TAILNET_ORIGIN
+//   LATTICE_E2E_AGENT_ORIGIN   the Agent origin that goes with LATTICE_E2E_TAILNET_ORIGIN, else LATTICE_E2E_ORIGIN
+//   LATTICE_E2E_AGENT_TURN     set to also run one Agent turn
+//   LATTICE_E2E_UNSANDBOXED    set on a host without bubblewrap: the Agent panel must say it runs without it
+//   LATTICE_E2E_SECOND         a second project folder in the host's projects folder (project switching)
 //   LATTICE_E2E_PROJECT        a scratch project folder in the host's projects folder (edited by the test)
 //   PLAYWRIGHT_CORE            path to playwright-core
 import assert from "node:assert/strict";
@@ -39,10 +42,10 @@ async function signInAsOwner(page, next = "/") {
   await page.waitForURL(`${origin}${next}`);
 }
 
-/** Open the e2e project from Lattice's own project menu: the gateway lists the
+/** Open a project from Lattice's own project menu: the gateway lists the
  *  host's projects there. The tab stays the same one. */
-async function openProject(page, at = origin) {
-  const name = project.split("/").filter(Boolean).at(-1);
+async function openProject(page, at = origin, folder = project) {
+  const name = folder.split("/").filter(Boolean).at(-1);
   if (new URL(page.url()).origin !== at) await page.goto(`${at}/`);
   await page.locator(".cm-content").first().waitFor({ timeout: 40_000 });
   await page.waitForTimeout(2500); // the gateway adds the projects to Lattice's recent list
@@ -93,6 +96,56 @@ test("the owner opens a project, edits it, and the edit reaches the disk", { ski
   });
   await shot(page, "e2e-owner-edit");
   assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+// LAWU-6: on a headless Lattice a project opens in the same tab, with no reload.
+const second = process.env.LATTICE_E2E_SECOND;
+test("switching projects keeps the tab, with no reload, and keeps an unsaved line", { skip: (!project || !second) && "set LATTICE_E2E_PROJECT and LATTICE_E2E_SECOND" }, async () => {
+  const ctx = await context();
+  const page = await ctx.newPage();
+  await signInAsOwner(page);
+  await openProject(page);
+  await page.evaluate(() => { window.__e2eSameTab = true; });
+  const marker = `% typed and not saved ${Date.now()}`;
+  await page.locator(".cm-content").first().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(`\n${marker}`);
+  await openProject(page, origin, second);
+  await openProject(page);
+  await page.locator(".cm-content", { hasText: marker }).first().waitFor({ timeout: 20_000 });
+  assert.equal(await page.evaluate(() => window.__e2eSameTab), true, "the page never reloaded");
+  assert.equal(ctx.pages().length, 1, "no second tab opened");
+  await shot(page, "e2e-project-switch");
+  await ctx.close();
+});
+
+// LAWU-6: the page is served unrewritten, so the PDF must still arrive through the gateway.
+test("a build draws the PDF", { skip: !project && "set LATTICE_E2E_PROJECT" }, async () => {
+  const ctx = await context();
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await signInAsOwner(page);
+  await openProject(page);
+  // Lattice's own Linux check uses these: headers also hold an inert copy of the button.
+  await page.locator("button.trellis-build-button:not(.trellis-tools-reserve *)").first().click();
+  await page.locator('.pdfViewer .page[data-page-number="1"] canvas').first().waitFor({ timeout: 120_000 });
+  await shot(page, "e2e-pdf");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+// LAWU-6: a headless Lattice opens links in a new tab; Phone and app stays in this one.
+test("the plugin's Phone and app address opens as a dialog in this tab", async () => {
+  const ctx = await context();
+  const page = await ctx.newPage();
+  await signInAsOwner(page);
+  await page.locator(".cm-content, .welcome-screen").first().waitFor({ timeout: 60_000 });
+  await page.waitForTimeout(2500);
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:opener|open_url", { url: `${location.origin}/__gateway/devices` }));
+  await page.locator("[data-lattice-gateway=phone] .ui-settings-group").first().waitFor({ timeout: 30_000 });
+  assert.equal(ctx.pages().length, 1);
   await ctx.close();
 });
 
@@ -208,16 +261,18 @@ test("another device opens the workspace used last, not the first one", { skip: 
   await phone.close();
 });
 
-test("the Agent loads from its own origin through the gateway", { skip: (!process.env.LATTICE_E2E_AGENT_ORIGIN || !project || !tailnet) && "set LATTICE_E2E_AGENT_ORIGIN, LATTICE_E2E_TAILNET_ORIGIN and LATTICE_E2E_PROJECT" }, async () => {
+test("the Agent loads from its own origin through the gateway", { skip: (!process.env.LATTICE_E2E_AGENT_ORIGIN || !project) && "set LATTICE_E2E_AGENT_ORIGIN and LATTICE_E2E_PROJECT" }, async () => {
   const agentOrigin = process.env.LATTICE_E2E_AGENT_ORIGIN;
   const ctx = await context();
   const page = await ctx.newPage();
   // On the tailnet the owner needs no sign-in. The Agent refuses projects in hidden folders.
-  await openProject(page, tailnet);
-  await page.evaluate(() => {
-    const title = [...document.querySelectorAll('[data-trellis-part="tab-title"]')].find((t) => t.textContent.trim() === "Agent");
-    (title?.closest('[data-trellis-part="tab"]') || title?.parentElement)?.click();
-  });
+  if (!tailnet) await signInAsOwner(page);
+  await openProject(page, tailnet || origin);
+  // The panel may already be open in this project's layout; Control+Alt+3 would then close it.
+  if (!(await page.locator(".synara-frame-shell").count())) await page.keyboard.press("Control+Alt+3");
+  await page.locator(".synara-frame-shell[data-ready]").first().waitFor({ timeout: 90_000 });
+  // LAWU-6: bubblewrap is optional. Without it the Agent runs, and says it is not sandboxed.
+  if (process.env.LATTICE_E2E_UNSANDBOXED) await page.locator(".agent-guard-notice").first().waitFor({ timeout: 10_000 });
   const frame = page.frameLocator(`iframe[src^="${agentOrigin}/"]`);
   await frame.getByRole("textbox").first().waitFor({ timeout: 40_000 });
   if (process.env.LATTICE_E2E_AGENT_TURN) {
