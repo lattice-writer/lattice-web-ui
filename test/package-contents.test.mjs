@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -11,7 +11,9 @@ const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packPlugin = join(repoRoot, "scripts/pack-plugin.mjs");
 
 function scratch(t) {
-  const directory = mkdtempSync(join(tmpdir(), "lattice-pack-contents-"));
+  // release-package.mjs prints nothing when started through a symlinked path, and macOS's
+  // temporary folder is one.
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "lattice-pack-contents-")));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -62,7 +64,11 @@ test("the Linux host kit ships the gateway, lattice-host and the pinned releases
   put(gateway, "", "#!/bin/sh\necho lattice-gateway 0.5.0\n", 0o755);
   const out = join(directory, "out");
   const version = run(process.execPath, [join(repo, "automation/release-package.mjs"), "version", join(repo, "plugin/lattice-plugin.toml")]).trim();
-  const pack = () => run("bash", [join(repo, "scripts/package.sh"), out], { env: { ...process.env, LATTICE_GATEWAY_BINARY: gateway } });
+  // package.sh refuses to build off x86_64. The gateway here is a stand-in, so answer its
+  // architecture check and let contributors on other machines run this.
+  put(directory, "bin/uname", "#!/bin/sh\necho x86_64\n", 0o755);
+  const env = { ...process.env, PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`, LATTICE_GATEWAY_BINARY: gateway };
+  const pack = () => run("bash", [join(repo, "scripts/package.sh"), out], { env });
   pack();
 
   const kit = `lattice-remote-host-${version}`;

@@ -80,6 +80,10 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "needs Linux: listening ports and their processes are read from /proc"
+    )]
     fn only_a_process_under_the_marker_counts() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

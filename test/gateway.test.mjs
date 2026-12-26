@@ -2,7 +2,7 @@
 // Build first: cargo build --manifest-path gateway/Cargo.toml
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -34,7 +34,8 @@ async function waitFor(url) {
 
 before(async () => {
   if (skip) return;
-  dir = mkdtempSync(join(tmpdir(), "lattice-gateway-"));
+  // The gateway answers with canonical paths, and macOS's temporary folder is behind a symlink.
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "lattice-gateway-")));
   mkdirSync(join(dir, "open-requests"), { mode: 0o700 });
   mkdirSync(join(dir, "update"), { mode: 0o700 });
   mkdirSync(join(dir, "projects/paper"), { recursive: true });
