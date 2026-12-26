@@ -62,7 +62,9 @@ const post = (path, body, cookie) => fetch(`${base}${path}`, {
   body: JSON.stringify(body),
 });
 
-test("serves Lattice's Agent on its own origin to signed-in browsers only", { skip }, async () => {
+const needsProc = process.platform !== "linux" && "needs Linux: the gateway reads /proc to see which process listens on the Agent port";
+
+test("serves Lattice's Agent on its own origin to signed-in browsers only", { skip: skip || needsProc }, async () => {
   const owner = (await post("/__gateway/api/login", { token })).headers.get("set-cookie").split(";")[0];
   const config = await (await fetch(`${base}/__gateway/api/config`, { headers: { Cookie: owner } })).json();
   assert.equal(config.agentOrigin, agentBase);
