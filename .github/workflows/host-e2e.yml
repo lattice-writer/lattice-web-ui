@@ -167,12 +167,14 @@ jobs:
           PLAYWRIGHT_CORE="$RUNNER_TEMP/playwright/node_modules/playwright-core" \
             node --test --test-concurrency=1 test/e2e/browser-host.e2e.mjs
 
-      # One VNC session that hangs up, one cut off by a signal, with the workspace open.
+      # One VNC session that hangs up, one cut off by a signal, with the workspace
+      # open; the first also has Lattice hand it a second project.
       - name: Share the display for Overleaf sign-in, then go back headless
         run: |
           LATTICE_E2E_KIT="$KIT" \
           LATTICE_E2E_ORIGIN="https://127.0.0.1:$PUBLIC_PORT" \
           LATTICE_E2E_PROJECT="$HOME/lattice-projects/e2e-paper" \
+          LATTICE_E2E_SECOND="$HOME/lattice-projects/e2e-notes" \
           PLAYWRIGHT_CORE="$RUNNER_TEMP/playwright/node_modules/playwright-core" \
             node --test --test-concurrency=1 test/e2e/overleaf-sign-in.e2e.mjs
 

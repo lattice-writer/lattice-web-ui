@@ -84,7 +84,7 @@ test("switching projects keeps the tab, with no reload, and keeps an unsaved lin
   await ctx.close();
 });
 
-// The page is served unrewritten, so the PDF must still arrive through the gateway.
+// None of the page's scripts are rewritten, so the PDF must still arrive through the gateway.
 test("a build draws the new PDF", { skip: !project && "set LATTICE_E2E_PROJECT" }, async () => {
   const ctx = await context();
   const page = await ctx.newPage();
@@ -92,20 +92,29 @@ test("a build draws the new PDF", { skip: !project && "set LATTICE_E2E_PROJECT" 
   page.on("pageerror", (error) => errors.push(error.message));
   await signInAsOwner(page);
   await openProject(page);
+  // Lattice builds on every save unless told not to; here only the button may build.
+  const buildOnSave = async (mode) => {
+    await page.evaluate((value) => localStorage.setItem("lattice.build-preferences.v2", JSON.stringify({ autoBuildMode: value })), mode);
+    await page.reload();
+    await openProject(page);
+  };
+  await buildOnSave("manual");
   // A word no earlier PDF holds, so that a canvas left from before cannot pass.
   const word = `Build${Date.now()}`;
   await page.locator(".cm-line", { hasText: "\\end{document}" }).first().click();
   await page.keyboard.press("Home");
   await page.keyboard.insertText(`${word}\n\n`);
-  await page.keyboard.press("Control+s");
   await waitForText(page, join(project, "main.tex"), word);
   // Lattice's own Linux check uses these: headers also hold an inert copy of the button.
   const build = page.locator("button.trellis-build-button:not(.trellis-tools-reserve *)").first();
+  const drawn = page.locator(".pdfViewer .textLayer", { hasText: word });
+  assert.equal(await drawn.count(), 0, "nothing has built the new word yet");
   await build.click();
-  await page.locator(".pdfViewer .textLayer", { hasText: word }).first().waitFor({ state: "attached", timeout: 120_000 });
+  await page.locator("button.trellis-build-button.is-succeeded:not(.trellis-tools-reserve *)").first().waitFor({ timeout: 120_000 });
+  await drawn.first().waitFor({ state: "attached", timeout: 30_000 });
   await page.locator('.pdfViewer .page[data-page-number="1"] canvas').first().waitFor();
-  assert.equal(await build.evaluate((node) => node.classList.contains("is-failed")), false, "the build succeeded");
   await shot(page, "e2e-pdf");
+  await buildOnSave("automatic");
   assert.deepEqual(errors, []);
   await ctx.close();
 });

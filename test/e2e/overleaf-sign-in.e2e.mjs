@@ -1,18 +1,21 @@
 // `lattice-host overleaf-login` on an installed headless host, with the
-// workspace open in one tab throughout. No Overleaf account is used: the VNC
+// workspace open in one tab throughout: it survives both restarts and, while
+// Lattice has a window, still receives the project that Lattice hands over. No Overleaf account is used: the VNC
 // session connects and hangs up.
 //
 //   LATTICE_E2E_KIT   the unpacked host kit
-// and LATTICE_E2E_ORIGIN, LATTICE_E2E_PROJECT and PLAYWRIGHT_CORE as in browser-host.e2e.mjs.
+// and LATTICE_E2E_ORIGIN, LATTICE_E2E_PROJECT, LATTICE_E2E_SECOND and PLAYWRIGHT_CORE as in browser-host.e2e.mjs.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 
 import { connectAndDisconnect } from "./vnc-connect.mjs";
-import { chromium, context, editReachesDisk, openProject, signInAsOwner } from "./workspace.mjs";
+import { activeProject, chromium, context, editReachesDisk, openProject, origin, project, signInAsOwner, waitForText } from "./workspace.mjs";
 
 const kit = process.env.LATTICE_E2E_KIT;
+const second = process.env.LATTICE_E2E_SECOND;
 const port = 5999;
 
 let browser, page, login;
@@ -40,12 +43,27 @@ const running = (pattern) => {
 /** Mark the loaded page, so that the reload after a Lattice restart shows. */
 const markPage = () => page.evaluate(() => { window.__e2eBeforeRestart = true; });
 
-/** The same tab comes back by itself and edits the project again. */
-async function workspaceReturns() {
-  await page.waitForFunction(() => !window.__e2eBeforeRestart && !!document.querySelector(".cm-content"), null, { timeout: 90_000 });
-  await openProject(page);
-  await editReachesDisk(page);
+/** The same tab comes back by itself, on the project it showed, with nothing
+ *  here choosing one for it. */
+async function workspaceReturns(name) {
+  await page.waitForFunction((wanted) => !window.__e2eBeforeRestart && !!document.querySelector(".cm-content")
+    && document.querySelector(".project-title > span")?.textContent.trim() === wanted, name, { timeout: 90_000 });
   assert.equal(page.context().pages().length, 1);
+}
+
+/** Only saved text is promised across a restart of Lattice, so this line is on
+ *  disk before the restart; returns it. */
+async function savedLine(folder) {
+  await editReachesDisk(page, folder);
+  return readFileSync(join(folder, "main.tex"), "utf8").trimEnd().split("\n").at(-1);
+}
+
+/** The line is still there, the caret still at its end. */
+async function caretAfter(folder, line) {
+  await page.locator(".cm-content", { hasText: line }).first().waitFor({ timeout: 20_000 });
+  await page.locator(".cm-content").first().focus();
+  await page.keyboard.type(" kept");
+  await waitForText(page, join(folder, "main.tex"), `${line} kept`);
 }
 
 /** Start the command and wait until it shares the display. Its output holds the
@@ -73,21 +91,44 @@ async function backToHeadless(exit) {
 }
 
 test("a VNC sign-in session ends at disconnect and the open tab works during and after it", { timeout: 300_000 }, async () => {
+  const [first, other] = [project, second].map((folder) => basename(folder));
   await markPage();
   const sharing = await shareDisplay();
-  await workspaceReturns();
+  await workspaceReturns(first);
+
+  // A project this tab has not held comes over from Lattice's window, with a
+  // line in the first one still unsaved.
+  assert.equal(await page.locator(`.project-tab[data-project-root$="/${other}"]`).count(), 0);
+  const unsaved = `% unsaved at the handover ${Date.now()}`;
+  await page.locator(".cm-content").first().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(`\n${unsaved}`);
+  assert.ok(!readFileSync(join(project, "main.tex"), "utf8").includes(unsaved), "the line is not saved yet");
+  await openProject(page, origin, second, { settle: false });
+  assert.equal(page.context().pages().length, 1);
+  await openProject(page, origin, project, { settle: false });
+  await caretAfter(project, unsaved);
+  await openProject(page, origin, second, { settle: false });
+  assert.equal(await activeProject(page), other);
+
+  const line = await savedLine(second);
   await markPage();
   await connectAndDisconnect(port, sharing.password());
   await backToHeadless(sharing.exit);
-  await workspaceReturns();
+  await workspaceReturns(other);
+  await caretAfter(second, line);
 });
 
 test("a dropped SSH session still goes back to headless", { timeout: 300_000 }, async () => {
+  const shown = await activeProject(page);
+  const folder = shown === basename(project) ? project : second;
   await markPage();
   const sharing = await shareDisplay();
-  await workspaceReturns();
+  await workspaceReturns(shown);
+  const line = await savedLine(folder);
   await markPage();
   sharing.child.kill("SIGHUP");
   await backToHeadless(sharing.exit);
-  await workspaceReturns();
+  await workspaceReturns(shown);
+  await caretAfter(folder, line);
 });
