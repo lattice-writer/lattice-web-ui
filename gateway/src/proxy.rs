@@ -555,7 +555,13 @@ mod restart_tests {
         let mut since = None;
         let start = Instant::now();
         assert!(still_restarting(&mut since, start));
-        assert!(still_restarting(&mut since, start + Duration::from_secs(119)));
-        assert!(!still_restarting(&mut since, start + Duration::from_secs(120)));
+        assert!(still_restarting(
+            &mut since,
+            start + Duration::from_secs(119)
+        ));
+        assert!(!still_restarting(
+            &mut since,
+            start + Duration::from_secs(120)
+        ));
     }
 }
