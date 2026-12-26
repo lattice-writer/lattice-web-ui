@@ -12,6 +12,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -50,6 +51,37 @@ def fake_kit(folder: Path, version: str, marker: Path) -> Path:
     tool.write_text(f"#!/usr/bin/env python3\nimport sys\nopen({str(marker)!r}, 'a').write({version!r} + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n")
     tool.chmod(0o755)
     return folder
+
+
+# What can be on a port while a release comes up that does not speak whole HTTP.
+BROKEN_ANSWERS = {
+    "not HTTP": b"starting\r\n\r\n",
+    "an unknown protocol": b"HTTP/2.0 200 OK\r\n\r\n",
+    "an endless status line": b"HTTP/1.1 200 " + b"x" * 70000,
+    "too many headers": b"HTTP/1.1 200 OK\r\n" + b"X-A: b\r\n" * 101 + b"\r\n",
+    "a body cut short": b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n<!doctype html>",
+    "a chunked body cut short": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n400\r\n<!doctype html>",
+}
+
+
+def answer_with(test, answer) -> int:
+    """A port whose every connection gets `answer()`, byte for byte, and is closed."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    test.addCleanup(listener.close)
+
+    def serve():
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            # A reader that has seen enough may close before the last byte.
+            with connection, contextlib.suppress(ConnectionError):
+                connection.recv(4096)
+                connection.sendall(answer())
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
 
 
 class Server:
@@ -354,6 +386,31 @@ class HostKitTest(unittest.TestCase):
     def test_an_update_from_0_40_whose_page_check_errors_is_rolled_back(self):
         self.failed_update("0.40.0", "0.19.0", fault="verify")
         self.assert_0_40_is_back()
+
+    # Intent (bug fix): an update whose new release answers with incomplete or
+    # invalid HTTP goes back, as it does for any other failed health check.
+    def test_a_release_that_answers_in_broken_http_is_rolled_back(self):
+        healthy, counts = self.tool.lattice_healthy, self.tool.page_rewrite_counts
+        whole = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+        self.fake_services()
+        for name, broken in BROKEN_ANSWERS.items():
+            with self.subTest(name):
+                self.root = Path(self.temp.name) / name
+                port = answer_with(self, lambda: broken if os.readlink(self.root / "current").endswith("0.19.0") else whole)
+                # 0.19.0 is the release whose page is read after it answers.
+                self.assertEqual(self.install("--version", "0.40.0"), 0)
+                self.tool.lattice_healthy = lambda: healthy(timeout=0.5, port=port)
+                self.tool.page_rewrite_counts = lambda: counts(port)
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    self.assertEqual(self.run_tool("update", "--to", "0.19.0", "--manifest", str(self.manifest),
+                                                   "--gateway-binary", str(self.gateway)), 1)
+                self.assertIn("was rolled back to 0.40.0.", errors.getvalue())
+                self.assert_0_40_is_back()
+                self.assertIsNone(self.tool.gateway_version(answer_with(self, lambda: broken)))
+                # The probe keeps waiting, as for a refused connection: one bad answer does not fail a release.
+                then_whole = iter([broken])
+                self.assertTrue(healthy(timeout=10, port=answer_with(self, lambda: next(then_whole, whole))))
 
     def test_a_rollback_that_fails_too_says_so(self):
         self.assertEqual(self.install("--version", "0.19.0"), 0)
