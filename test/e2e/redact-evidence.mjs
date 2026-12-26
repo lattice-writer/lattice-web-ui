@@ -1,5 +1,5 @@
-// Redacts the owner's access token and pairing links from the text evidence
-// of a host end-to-end run: journals and logs under the given folder.
+// Redacts the owner's access token, pairing links and named tokens or keys from
+// the text evidence of a host end-to-end run: journals and logs under the given folder.
 //
 //   node test/e2e/redact-evidence.mjs <evidence-dir>
 //
@@ -19,6 +19,8 @@ if (token && token.length < 8) throw new Error("The access token is too short to
 
 const pairingLink = /(\/__gateway\/pair#)[0-9a-f]{48}/g;
 const hexSecret = /\b[0-9a-f]{48}\b/g;
+// The Agent service's logs can quote its per-launch token or a provider key.
+const namedSecret = /((?:token|api[_-]?key|authorization)["']?\s*[=:]\s*["']?(?:Bearer\s+)?|Bearer\s+)[A-Za-z0-9._~+/-]{8,}=*|\bsk-[A-Za-z0-9_-]{6,}/gi;
 
 function* textFiles(folder) {
   for (const name of readdirSync(folder)) {
@@ -34,7 +36,8 @@ for (const path of textFiles(dir)) {
   const withoutToken = token ? before.split(token).join("[redacted-token]") : before;
   const after = withoutToken
     .replace(pairingLink, "$1[redacted]")
-    .replace(hexSecret, "[redacted]");
+    .replace(hexSecret, "[redacted]")
+    .replace(namedSecret, (_, label) => `${label ?? ""}[redacted]`);
   if (after !== before) {
     writeFileSync(path, after);
     redacted += 1;

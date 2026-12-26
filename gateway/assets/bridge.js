@@ -1,8 +1,10 @@
 // Loaded by lattice-gateway before Lattice's own scripts on the workspace page.
 // It adds nothing to the page; it only adapts Lattice to running on a remote host:
-// 1. Lattice's "open in a browser" requests (a new workspace, the plugin's
-//    Remote devices command) reach the host's opener; the gateway keeps them
-//    for a minute and the tab the person was just using follows them.
+// 1. The plugin's Phone and app command opens "Phone and app" in this tab.
+//    On a release that needs a window on the host (no --headless), Lattice's
+//    "open in a browser" requests (that command, a new workspace) reach the
+//    host's opener instead; the gateway keeps them for a minute and the tab
+//    the person was just using follows them.
 // 2. Lattice's Agent runs on its own loopback port. The gateway serves it on a
 //    second public origin; the address Lattice reports is swapped for that one.
 // 3. Lattice has no one-click TeX package install on Linux. For the owner, its
@@ -25,16 +27,16 @@
 //    Settings parts.
 // 10. The workspace fills the screen under a phone's status bar, keeps its
 //     content in the safe area, and paints the strip in the colour at the top.
-// 11. A project held by a Lattice window on the host's own display, which
-//     nobody can see, is opened in the tab: that window is closed first. A tab
-//     cannot hand its workspace to that display ("Open in Lattice app").
+// 11. A tab cannot hand its workspace to the host's own display, which nobody
+//     can see ("Open in Lattice app"). Without --headless, a project held by a
+//     Lattice window there is opened in the tab: that window is closed first.
 // 12. "Save … as" (a PDF, a review copy, a project archive) downloads the file
 //     to this device, instead of asking for a place on the host's disk in a
 //     panel on its display.
-// 13. Lattice's message and confirm dialogs, and its Open panels (a folder, a
-//     file to import), are shown in the tab, made like Lattice's own dialogs:
-//     the Open panel browses the host's home folder through the gateway and
-//     uploads a file from this device into the folder it shows.
+// 13. Lattice's Open panels (a folder, a file to import) are shown in the tab,
+//     made like Lattice's own dialogs: they browse the host's home folder
+//     through the gateway and upload a file from this device into the folder
+//     shown. Without --headless, its message and confirm dialogs are too.
 // 14. The compiled PDF crosses the network once. Lattice reads it each time a
 //     project is entered (a tab click, a reload) and again after each build,
 //     the whole file every time. The tab keeps the PDFs it was sent (in
@@ -50,6 +52,19 @@
 //     cookie: Lattice copies localStorage between devices.
 (() => {
   "use strict";
+
+  // Lattice says in its session reply that it runs without a desktop session,
+  // and then shows its own dialogs and opens its own links in the tab. The
+  // reply is read before Lattice gets it, so no command can run first.
+  let headless = false;
+  const pageFetch = window.fetch;
+  window.fetch = async (input, init) => {
+    const response = await pageFetch.call(window, input, init);
+    if (response.ok && new URL(input?.url ?? input, location.href).pathname === "/__lattice_session") {
+      headless = await response.clone().json().then((value) => value?.headless === true, () => false);
+    }
+    return response;
+  };
 
   const LOOPBACK_AGENT = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/;
   let agentConfig;
@@ -107,6 +122,8 @@
     return null;
   }
   async function releaseFromHiddenWindow(invoke, path) {
+    // A headless Lattice has no window to close.
+    if (headless) return false;
     // Tried a moment ago (the window would not close): Lattice answers as it would.
     if (lastRelease.path === path && Date.now() - lastRelease.at < 20000) return false;
     const label = await hiddenWindowHolding(invoke, path);
@@ -341,7 +358,7 @@
               return invoke(command, args, options);
             }
           }
-          if (command === "open_project_window") {
+          if (command === "open_project_window" && !headless) {
             const shown = await invoke("project_shown_elsewhere", { path: args?.path }).catch(() => false);
             if (shown === true) await releaseFromHiddenWindow(invoke, args?.path);
             return invoke(command, args, options);
@@ -349,7 +366,15 @@
           if (command === "read_compiled_pdf" && typeof args?.projectRoot === "string" && args.projectRoot.startsWith("/")) {
             return compiledPdf(args.projectRoot, () => invoke(command, args, options));
           }
-          if (command === "plugin:dialog|message" && tabDialogs.message) return tabDialogs.message(args);
+          if (command === "plugin:dialog|message" && !headless && tabDialogs.message) return tabDialogs.message(args);
+          // A headless Lattice would open the plugin's Phone and app address in a new tab.
+          if (command === "plugin:opener|open_url" && headless && typeof args?.url === "string") {
+            const link = new URL(args.url, location.href);
+            if (link.origin === location.origin && link.pathname === "/__gateway/devices") {
+              openPhoneGuide();
+              return null;
+            }
+          }
           if (command === "plugin:dialog|open" && tabDialogs.open) return tabDialogs.open(args?.options);
           if (command === "plugin:dialog|save") {
             // Nothing chosen (as if cancelled) rather than a panel nobody sees.
@@ -383,7 +408,8 @@
     try { return Number(sessionStorage.getItem(FOLLOW) || 0) > Date.now(); } catch { return false; }
   };
   async function poll() {
-    if (document.visibilityState === "visible" && (Date.now() - lastInput < 20000 || following())) {
+    // A headless Lattice never asks the host to open anything.
+    if (!headless && document.visibilityState === "visible" && (Date.now() - lastInput < 20000 || following())) {
       try {
         const response = await fetch("/__gateway/api/open-request", {
           method: "POST", credentials: "same-origin", cache: "no-store",

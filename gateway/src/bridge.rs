@@ -1,7 +1,9 @@
-//! Make Lattice's browser-host page work from a public origin, until Lattice
-//! supports one itself (leo1oel/lattice#1190).
+//! Make the browser-host page of an older Lattice release work from a public
+//! origin. Releases pinned without `frontendRewrite` take that origin
+//! themselves (--browser-public-origin), so none of their scripts are rewritten;
+//! the gateway still adds its own script and styles to the HTML.
 //!
-//! The page refuses to start anywhere but `http://127.0.0.1:18452`, and it
+//! The older page refuses to start anywhere but `http://127.0.0.1:18452`, and it
 //! builds its session, asset and bridge URLs from that address. The gateway
 //! rewrites exactly those expressions in the JavaScript it forwards, and
 //! counts each rewrite so that `lattice-host` can check them against the

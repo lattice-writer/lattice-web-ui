@@ -1154,26 +1154,35 @@ async fn compiled_pdf(app: &App, req: &Request<Incoming>) -> Response<Body> {
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    tokio::task::spawn_blocking(move || compiled_pdf_answer(&home, &query, wanted.as_deref()))
-        .await
-        .unwrap_or_else(|_| {
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "pdf_failed",
-                "The compiled PDF could not be read.",
-            )
-        })
+    // Only a release before 0.40.0 has its page rewritten.
+    let older_release = app.bridge.rewrite;
+    tokio::task::spawn_blocking(move || {
+        compiled_pdf_answer(&home, &query, wanted.as_deref(), older_release)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pdf_failed",
+            "The compiled PDF could not be read.",
+        )
+    })
 }
 
 /// [`compiled_pdf`]'s answer for the query `root=<folder>` and the tags the
 /// tab holds (`If-None-Match`).
-fn compiled_pdf_answer(home: &Path, query: &str, wanted: Option<&str>) -> Response<Body> {
+fn compiled_pdf_answer(
+    home: &Path,
+    query: &str,
+    wanted: Option<&str>,
+    older_release: bool,
+) -> Response<Body> {
     let root = query
         .split('&')
         .find_map(|pair| pair.strip_prefix("root="))
         .and_then(crate::files::percent_decode)
         .unwrap_or_default();
-    let compiled = match crate::pdf::read(home, &root) {
+    let compiled = match crate::pdf::read(home, &root, older_release) {
         Ok(compiled) => compiled,
         Err(crate::pdf::Miss::Refused(message)) => {
             return error(StatusCode::BAD_REQUEST, "pdf_refused", message)
@@ -1872,37 +1881,50 @@ mod tests {
         .unwrap();
         fs::write(project.join("main.tex"), "\\documentclass{article}").unwrap();
         let query = format!("root={}", urlencode(&project.to_string_lossy()));
-        let status = |wanted: Option<&str>| compiled_pdf_answer(&home, &query, wanted).status();
+        let status =
+            |wanted: Option<&str>| compiled_pdf_answer(&home, &query, wanted, false).status();
         // No PDF yet: Lattice is asked, and answers as it does.
         assert_eq!(status(None), StatusCode::NOT_FOUND);
         fs::write(project.join("main.pdf"), "%PDF-1.7 one").unwrap();
-        let first = compiled_pdf_answer(&home, &query, None);
+        let first = compiled_pdf_answer(&home, &query, None, false);
         assert_eq!(first.status(), StatusCode::OK);
         let headers = first.headers();
         assert_eq!(headers[header::CONTENT_TYPE], "application/pdf");
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
         let tag = headers[header::ETAG].to_str().unwrap().to_string();
-        assert_eq!(tag, crate::pdf::tag_of(b"%PDF-1.7 one"));
+        // SHA-256 and size of the sample, worked out with shasum.
+        assert_eq!(
+            tag,
+            "\"sha256-e6d49ab2abf82176003da667a50ba1d708796b091f2957400c19699badfb6a20-12\""
+        );
         assert_eq!(hyper::body::Body::size_hint(first.body()).exact(), Some(12));
         // The tab names what it holds: one small answer.
-        let again = compiled_pdf_answer(&home, &query, Some(&format!("\"old\", {tag}")));
+        let again = compiled_pdf_answer(&home, &query, Some(&format!("\"old\", {tag}")), false);
         assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(again.headers()[header::ETAG], tag.as_str());
         assert_eq!(hyper::body::Body::size_hint(again.body()).exact(), Some(0));
         // A new build: the new bytes, whatever the tab holds.
         fs::write(project.join("main.pdf"), "%PDF-1.7 two").unwrap();
         assert_eq!(status(Some(&tag)), StatusCode::OK);
+        // A second article may be the PDF on screen, on the newer release only.
+        fs::write(project.join("response.tex"), "\\documentclass{article}").unwrap();
+        assert_eq!(status(Some(&tag)), StatusCode::CONFLICT);
+        assert_eq!(
+            compiled_pdf_answer(&home, &query, None, true).status(),
+            StatusCode::OK
+        );
+        fs::remove_file(project.join("response.tex")).unwrap();
         // A standalone figure may be the PDF on screen: unknown.
         fs::write(project.join("fig.tex"), "\\documentclass{standalone}").unwrap();
         assert_eq!(status(Some(&tag)), StatusCode::CONFLICT);
         // Outside home, or no path at all: refused.
         assert_eq!(
-            compiled_pdf_answer(&home, "root=%2Fetc", None).status(),
+            compiled_pdf_answer(&home, "root=%2Fetc", None, false).status(),
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            compiled_pdf_answer(&home, "", None).status(),
+            compiled_pdf_answer(&home, "", None, false).status(),
             StatusCode::BAD_REQUEST
         );
         fs::remove_dir_all(home).unwrap();

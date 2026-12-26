@@ -1,8 +1,9 @@
 //! Forward an authenticated request to Lattice's browser host on loopback.
 //!
-//! The browser host expects to be reached at its own loopback origin, so the
-//! request's Host, Origin and Referer are rewritten to it, and redirects that
-//! name it are rewritten back to the public origin. WebSocket upgrades are
+//! The browser host is reached as at its own loopback origin, which every
+//! release accepts (0.40.0 also takes its public origin): the request's Host,
+//! Origin and Referer are rewritten to it, and redirects that name it are
+//! rewritten back to the public origin. WebSocket upgrades are
 //! tunneled byte for byte, or with permessage-deflate on the browser's leg
 //! when the browser offers it (see `wsdeflate.rs`), and end when the device
 //! that opened them is revoked.
@@ -11,10 +12,12 @@ use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Empty};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::net::SocketAddr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 
@@ -66,6 +69,16 @@ pub struct Bridge {
     /// Rewrite the page's loopback-only expressions (see `bridge.rs`).
     pub rewrite: bool,
     pub counters: crate::bridge::Counters,
+    /// Since when page loads have found Lattice down.
+    pub(crate) down_since: Mutex<Option<Instant>>,
+}
+
+/// How long a page load keeps retrying, as long as bridge.js waits to reconnect.
+const RESTART_WAIT: Duration = Duration::from_secs(120);
+
+/// Whether an outage seen first at `since` may still be a restart.
+fn still_restarting(since: &mut Option<Instant>, now: Instant) -> bool {
+    now.duration_since(*since.get_or_insert(now)) < RESTART_WAIT
 }
 
 pub struct Upstream {
@@ -238,6 +251,22 @@ fn bad_gateway() -> Response<Body> {
     response
 }
 
+/// For a page load: a tab reloads as soon as its connection to Lattice drops,
+/// which during a restart is before Lattice answers again.
+fn restarting_page() -> Response<Body> {
+    let mut response = Response::new(full(
+        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="1"><title>Lattice</title><p>Lattice is starting on this host. This page reloads by itself.</p>"#,
+    ));
+    *response.status_mut() = StatusCode::BAD_GATEWAY;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// Forward `req`. `principal` names who opened it; a revocation broadcast with
 /// that name closes any tunnel it holds.
 pub async fn forward(
@@ -296,6 +325,17 @@ pub async fn forward(
         .await;
     }
 
+    // Only the workspace's own page: it is what a tab reloads when Lattice
+    // restarts. The Agent and every other request fail as they always did.
+    let workspace =
+        bridge.inject && (path == "/" || path.starts_with("/?") || path.starts_with("/index.html"));
+    let page_load = workspace
+        && req.method() == Method::GET
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"));
     let (mut parts, body) = req.into_parts();
     parts.uri = uri;
     parts.headers = headers;
@@ -305,6 +345,9 @@ pub async fn forward(
         .await
     {
         Ok(response) => {
+            if workspace {
+                *lock(&bridge.down_since) = None;
+            }
             let (mut parts, body) = response.into_parts();
             strip_hop_by_hop(&mut parts.headers);
             prepare_response_headers(&mut parts.headers, upstream, public_origin);
@@ -314,9 +357,7 @@ pub async fn forward(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let html = bridge.inject
-                && kind.starts_with("text/html")
-                && (path == "/" || path.starts_with("/?") || path.starts_with("/index.html"));
+            let html = workspace && kind.starts_with("text/html");
             let script = bridge.rewrite && kind.contains("javascript");
             if parts.status != StatusCode::OK || !(html || script) {
                 return Response::from_parts(parts, body.boxed());
@@ -342,8 +383,15 @@ pub async fn forward(
             parts.headers.remove(header::CONTENT_ENCODING);
             Response::from_parts(parts, full(text))
         }
+        Err(_) if page_load && still_restarting(&mut lock(&bridge.down_since), Instant::now()) => {
+            restarting_page()
+        }
         Err(_) => bad_gateway(),
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn tunnel(
@@ -493,5 +541,27 @@ mod tests {
         );
         prepare_request_headers(&mut headers, &upstream, "https://w.example");
         assert_eq!(headers.get(header::ORIGIN).unwrap(), "https://evil.example");
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    // Intent: a page reload retries while Lattice restarts, and a lasting
+    // outage shows its error instead of reloading for ever.
+    #[test]
+    fn a_page_load_stops_retrying_after_two_minutes() {
+        let mut since = None;
+        let start = Instant::now();
+        assert!(still_restarting(&mut since, start));
+        assert!(still_restarting(
+            &mut since,
+            start + Duration::from_secs(119)
+        ));
+        assert!(!still_restarting(
+            &mut since,
+            start + Duration::from_secs(120)
+        ));
     }
 }
