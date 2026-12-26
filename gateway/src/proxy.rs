@@ -329,7 +329,10 @@ pub async fn forward(
     // restarts. The Agent and every other request fail as they always did.
     let workspace =
         bridge.inject && (path == "/" || path.starts_with("/?") || path.starts_with("/index.html"));
-    let page_load = workspace
+    // A reload is retried on the exact paths only: a prefix also takes in
+    // unrelated addresses such as /index.html.bak, which must keep their error.
+    let page_load = bridge.inject
+        && matches!(req.uri().path(), "/" | "/index.html")
         && req.method() == Method::GET
         && req
             .headers()

@@ -605,8 +605,22 @@ test("a page load while Lattice is restarting retries by itself", { skip }, asyn
   assert.match(page.headers.get("content-type"), /^text\/html/);
   assert.match(await page.text(), /<meta http-equiv="refresh" content="1">/);
   // Every other request fails as it did, a page load elsewhere included.
-  for (const [path, accept] of [["/assets/app.js", "*/*"], ["/elsewhere", "text/html"]]) {
-    const other = await fetch(`${base}${path}`, { headers: { Cookie: owner, Accept: accept } });
-    assert.equal(other.headers.get("content-type"), "application/json", path);
+  const asset = await fetch(`${base}/assets/app.js`, { headers: { Cookie: owner, Accept: "*/*" } });
+  assert.equal(asset.headers.get("content-type"), "application/json");
+  // Intent (bug fix): only the workspace's exact paths retry. Every address
+  // made of one of these starts, endings and queries is loaded as a page.
+  const retried = new Set();
+  for (const start of ["/", "/index.html", "/elsewhere", "/INDEX.HTML"]) {
+    for (const end of ["", "x", ".bak", "/", "/other", "%20", "index.html"]) {
+      for (const query of ["", "?from=reload", "?at=/index.html"]) {
+        const response = await fetch(`${base}${start}${end}${query}`, { headers: { Cookie: owner, Accept: "text/html" } });
+        const body = await response.text();
+        assert.equal(response.status, 502, `${start}${end}${query}`);
+        if (body.includes('http-equiv="refresh"')) retried.add(`${start}${end}${query}`);
+        else assert.equal(response.headers.get("content-type"), "application/json", `${start}${end}${query}`);
+      }
+    }
   }
+  assert.deepEqual([...retried], ["/", "/?from=reload", "/?at=/index.html",
+    "/index.html", "/index.html?from=reload", "/index.html?at=/index.html"]);
 });
