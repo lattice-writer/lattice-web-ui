@@ -154,6 +154,7 @@ jobs:
           echo "$!" > "$RUNNER_TEMP/tls-front-agent.pid"
 
       - name: Run the browser host end-to-end test
+        id: browser
         run: |
           mkdir -p "$EVIDENCE/screenshots"
           # Tailnet-only checks stay skipped: no LATTICE_E2E_TAILNET_ORIGIN is set.
@@ -170,6 +171,7 @@ jobs:
       # One VNC session that hangs up, one cut off by a signal, with the workspace
       # open; the first also has Lattice hand it a second project.
       - name: Share the display for Overleaf sign-in, then go back headless
+        if: ${{ !cancelled() && steps.browser.outcome != 'skipped' }}
         run: |
           LATTICE_E2E_KIT="$KIT" \
           LATTICE_E2E_ORIGIN="https://127.0.0.1:$PUBLIC_PORT" \
@@ -179,6 +181,7 @@ jobs:
             node --test --test-concurrency=1 test/e2e/overleaf-sign-in.e2e.mjs
 
       - name: Roll back to the previous pin
+        if: ${{ !cancelled() && steps.browser.outcome != 'skipped' }}
         run: |
           cd "$KIT"
           ./lattice-host rollback 2>&1 | tee "$RUNNER_TEMP/rollback.log"
@@ -198,6 +201,12 @@ jobs:
           for unit in lattice-display lattice-browser-host lattice-gateway; do
             journalctl --user --no-pager -u "$unit.service" > "$EVIDENCE/journals/$unit.log" 2>&1 || true
           done
+          # The Agent service logs to files of its own, not to the journal.
+          find "$HOME/.local/share/lattice-host/state/lattice/data" -type f -path '*synara*/logs/*' -name '*.log' 2>/dev/null |
+            while read -r file; do
+              mkdir -p "$EVIDENCE/agent"
+              tail -n 300 "$file" > "$EVIDENCE/agent/$(basename "$file")"
+            done || true
           for log in install update rollback tls-front tls-front-agent model-stand-in; do
             cp "$RUNNER_TEMP/$log.log" "$EVIDENCE/" 2>/dev/null || true
           done
