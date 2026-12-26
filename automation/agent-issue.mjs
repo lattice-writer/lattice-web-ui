@@ -458,7 +458,7 @@ async function main() {
   else throw new Error("Expected plan, propose or publish.");
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((error) => {
     // Parsing errors for untrusted JSON may echo input and must stay out of logs.
     const message = error instanceof SyntaxError
