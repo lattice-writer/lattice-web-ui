@@ -16,11 +16,12 @@
 //! `standalone` figure or a `subfiles` chapter opened in the editor, the PDF
 //! shown is that document's until the next build of anything else
 //! (`compile_root::ONE_OFF_ROOTS`); in 0.40.0 "build current document" does
-//! the same with any root. And 0.40.0 refuses to read a PDF made before its
-//! document's engine changed (`document_engine::read_released`). So when a
-//! project has a document that compiles alone, another document built here,
-//! or an engine change still to be built, the answer is `Unknown` and the tab
-//! asks Lattice as before.
+//! the same with any file that has a `\documentclass`, and a build whose hash
+//! record fails to write still succeeds. And 0.40.0 refuses to read a PDF made
+//! before its document's engine changed (`document_engine::read_released`). So
+//! when a project has another document that can become the one on screen,
+//! another document built here, or an engine change still to be built, the
+//! answer is `Unknown` and the tab asks Lattice as before.
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -34,7 +35,7 @@ use std::path::{Component, Path, PathBuf};
 const MANIFEST: &str = ".research/project.json";
 /// Each root document a build here wrote a PDF of (`shown_pdf::HASHES`).
 const HASHES: &str = ".research/cache/build-pdf-hashes.json";
-/// Entries looked at for a document that compiles alone; past this the
+/// Entries looked at for a document that may be on screen; past this the
 /// project is too big to be sure of quickly, and Lattice is asked instead.
 const MAX_WALK: usize = 20_000;
 /// Lattice 0.40.0's engine choices; `stale` names the PDFs it holds back.
@@ -204,6 +205,17 @@ fn compiles_alone(content: &str) -> bool {
     matches!(name.0.trim(), "standalone" | "subfiles")
 }
 
+/// `project::declares_document_class`, which 0.40.0's "build current
+/// document" goes by.
+fn declares_document_class(content: &str) -> bool {
+    content.lines().any(|line| {
+        line.split('%')
+            .next()
+            .unwrap_or("")
+            .contains("\\documentclass")
+    })
+}
+
 /// The plain components of a project-relative path, for comparing two.
 fn normal(relative: &Path) -> Vec<std::ffi::OsString> {
     relative
@@ -234,17 +246,23 @@ fn record<T: DeserializeOwned + Default>(root: &Path, relative: &str) -> Result<
     serde_json::from_slice(&raw).map_err(|_| unsure())
 }
 
-/// Whether a build may have left another document's PDF on screen: some
-/// `.tex` other than `default` compiles alone, so opening it in the editor
-/// and building makes it the one `read_compiled_pdf` reads until the next
-/// build of anything else (`resolve_compile_root`, `choose_compile_root`).
+/// Whether a build may have left another document's PDF on screen: opening
+/// some other `.tex` in the editor and building can make it the one
+/// `read_compiled_pdf` reads until the next build of anything else
+/// (`resolve_compile_root`, `choose_compile_root`). On an older release only a
+/// document that compiles alone does; 0.40.0 takes any with a class.
 /// Symbolic links are not followed: Lattice refuses a document behind one.
 /// Git's own folder holds no document the editor opens.
 ///
 /// Each build that writes a PDF records its document in `HASHES`
 /// (`shown_pdf::record_hash`), so another one recorded there may be the one
 /// on screen too, even deleted since.
-fn may_show_another(root: &Path, default: &str) -> Result<bool, Miss> {
+fn may_show_another(root: &Path, default: &str, older_release: bool) -> Result<bool, Miss> {
+    let takes: fn(&str) -> bool = if older_release {
+        compiles_alone
+    } else {
+        declares_document_class
+    };
     let default = normal(Path::new(default));
     let recorded: BTreeMap<String, String> = record(root, HASHES)?;
     if recorded
@@ -288,7 +306,7 @@ fn may_show_another(root: &Path, default: &str) -> Result<bool, Miss> {
                 continue;
             }
             // Lattice reads it as text too; one it cannot read casts no vote.
-            if fs::read_to_string(&path).is_ok_and(|content| compiles_alone(&content)) {
+            if fs::read_to_string(&path).is_ok_and(|content| takes(&content)) {
                 return Ok(true);
             }
         }
@@ -310,24 +328,24 @@ struct Engines {
 
 /// Where `read_compiled_pdf` reads the PDF of the project at `asked`, when
 /// the gateway can be sure, inside `home`.
-pub fn compiled_pdf_path(home: &Path, asked: &str) -> Result<PathBuf, Miss> {
+pub fn compiled_pdf_path(home: &Path, asked: &str, older_release: bool) -> Result<PathBuf, Miss> {
     let root = project_root(home, asked)?;
     let document = default_document(&root)?;
     if !record::<Engines>(&root, ENGINES)?.stale.is_empty() {
-        return Err(Miss::Unknown("A document's engine changed since its last build."));
-    }
-    if may_show_another(&root, &document)? {
         return Err(Miss::Unknown(
-            "Another document may be the one on screen.",
+            "A document's engine changed since its last build.",
         ));
+    }
+    if may_show_another(&root, &document, older_release)? {
+        return Err(Miss::Unknown("Another document may be the one on screen."));
     }
     Ok(safe_path(&root, &document)?.with_extension("pdf"))
 }
 
 /// The compiled PDF of the project at `asked` and its tag: the bytes
 /// `read_compiled_pdf` would send, read the way it reads them.
-pub fn read(home: &Path, asked: &str) -> Result<Compiled, Miss> {
-    let path = compiled_pdf_path(home, asked)?;
+pub fn read(home: &Path, asked: &str, older_release: bool) -> Result<Compiled, Miss> {
+    let path = compiled_pdf_path(home, asked, older_release)?;
     // Lattice follows a link at the PDF itself; the gateway only inside home.
     let real = match path.canonicalize() {
         Ok(real) => real,
@@ -387,10 +405,10 @@ mod tests {
     #[test]
     fn finds_the_default_root_documents_pdf_beside_it() {
         let home = home();
-        let path = compiled_pdf_path(&home, &project(&home)).unwrap();
+        let path = compiled_pdf_path(&home, &project(&home), true).unwrap();
         let canon = home.canonicalize().unwrap();
         assert_eq!(path, canon.join("projects/thesis/paper/main.pdf"));
-        let read = read(&home, &project(&home)).unwrap();
+        let read = read(&home, &project(&home), true).unwrap();
         assert_eq!(read.bytes, b"%PDF-1.5 first");
         // SHA-256 and size of the sample, worked out with shasum.
         assert_eq!(
@@ -401,7 +419,7 @@ mod tests {
         let first = MANIFEST_JSON.replace("\"isDefault\":true", "\"isDefault\":false");
         fs::write(home.join("projects/thesis/.research/project.json"), first).unwrap();
         assert_eq!(
-            compiled_pdf_path(&home, &project(&home)).unwrap(),
+            compiled_pdf_path(&home, &project(&home), true).unwrap(),
             canon.join("projects/thesis/other.pdf")
         );
         let _ = fs::remove_dir_all(home);
@@ -410,13 +428,13 @@ mod tests {
     #[test]
     fn a_new_pdf_gets_a_new_tag() {
         let home = home();
-        let first = read(&home, &project(&home)).unwrap().tag;
+        let first = read(&home, &project(&home), true).unwrap().tag;
         fs::write(
             home.join("projects/thesis/paper/main.pdf"),
             "%PDF-1.5 again",
         )
         .unwrap();
-        let second = read(&home, &project(&home)).unwrap().tag;
+        let second = read(&home, &project(&home), true).unwrap().tag;
         assert_ne!(first, second, "same size, other bytes");
         assert!(names_tag(&format!("\"x\", W/{second}"), &second));
         assert!(!names_tag(&first, &second));
@@ -433,33 +451,42 @@ mod tests {
         };
         // Not a PDF, as Lattice refuses it.
         fs::write(thesis.join("paper/main.pdf"), "<html>").unwrap();
-        assert!(matches!(read(&home, &project(&home)), Err(Miss::NoPdf(_))));
+        assert!(matches!(
+            read(&home, &project(&home), true),
+            Err(Miss::NoPdf(_))
+        ));
         // No PDF yet.
         fs::remove_file(thesis.join("paper/main.pdf")).unwrap();
-        assert!(matches!(read(&home, &project(&home)), Err(Miss::NoPdf(_))));
+        assert!(matches!(
+            read(&home, &project(&home), true),
+            Err(Miss::NoPdf(_))
+        ));
         // A root document out of the project, or behind a symbolic link.
         manifest("../escape.tex");
         assert!(matches!(
-            compiled_pdf_path(&home, &project(&home)),
+            compiled_pdf_path(&home, &project(&home), true),
             Err(Miss::NoPdf(_))
         ));
         manifest("/etc/passwd.tex");
         assert!(matches!(
-            compiled_pdf_path(&home, &project(&home)),
+            compiled_pdf_path(&home, &project(&home), true),
             Err(Miss::NoPdf(_))
         ));
         std::os::unix::fs::symlink(thesis.join("paper"), thesis.join("linked")).unwrap();
         manifest("linked/main.tex");
         assert!(matches!(
-            compiled_pdf_path(&home, &project(&home)),
+            compiled_pdf_path(&home, &project(&home), true),
             Err(Miss::NoPdf(_))
         ));
         // The .tex may be gone while its PDF stays: Lattice still reads it.
         manifest("gone/../x.tex");
-        assert!(compiled_pdf_path(&home, &project(&home)).is_err());
+        assert!(compiled_pdf_path(&home, &project(&home), true).is_err());
         manifest("./paper/old.tex");
         fs::write(thesis.join("paper/old.pdf"), "%PDF-1.4 old").unwrap();
-        assert_eq!(read(&home, &project(&home)).unwrap().bytes, b"%PDF-1.4 old");
+        assert_eq!(
+            read(&home, &project(&home), true).unwrap().bytes,
+            b"%PDF-1.4 old"
+        );
         // A manifest Lattice cannot read.
         fs::write(
             thesis.join(".research/project.json"),
@@ -467,7 +494,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            compiled_pdf_path(&home, &project(&home)),
+            compiled_pdf_path(&home, &project(&home), true),
             Err(Miss::NoPdf(_))
         ));
         let _ = fs::remove_dir_all(home);
@@ -483,11 +510,11 @@ mod tests {
         fs::create_dir_all(outside.join("paper")).unwrap();
         fs::write(outside.join("paper/main.pdf"), "%PDF-1.5 secret").unwrap();
         assert!(matches!(
-            read(&home, outside.to_str().unwrap()),
+            read(&home, outside.to_str().unwrap(), true),
             Err(Miss::Refused(_))
         ));
         assert!(matches!(
-            read(&home, "projects/thesis"),
+            read(&home, "projects/thesis", true),
             Err(Miss::Refused(_))
         ));
         let dotted = format!(
@@ -495,11 +522,11 @@ mod tests {
             home.display(),
             outside.file_name().unwrap().to_string_lossy()
         );
-        assert!(matches!(read(&home, &dotted), Err(Miss::Refused(_))));
+        assert!(matches!(read(&home, &dotted, true), Err(Miss::Refused(_))));
         // A link in home to a project outside it is outside it.
         std::os::unix::fs::symlink(&outside, home.join("projects/linked")).unwrap();
         let linked = home.join("projects/linked").to_string_lossy().into_owned();
-        assert!(matches!(read(&home, &linked), Err(Miss::Refused(_))));
+        assert!(matches!(read(&home, &linked, true), Err(Miss::Refused(_))));
         // A PDF linked out of home is left to Lattice.
         let thesis = home.join("projects/thesis");
         fs::remove_file(thesis.join("paper/main.pdf")).unwrap();
@@ -509,7 +536,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            read(&home, &project(&home)),
+            read(&home, &project(&home), true),
             Err(Miss::Unknown(_))
         ));
         let _ = fs::remove_dir_all(home);
@@ -538,7 +565,7 @@ mod tests {
             "\\documentclass{standalone}",
         )
         .unwrap();
-        assert!(compiled_pdf_path(&home, &project(&home)).is_ok());
+        assert!(compiled_pdf_path(&home, &project(&home), true).is_ok());
         // A standalone figure, or a subfiles chapter, anywhere else.
         fs::create_dir_all(thesis.join("figures/tikz")).unwrap();
         fs::write(
@@ -547,7 +574,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            compiled_pdf_path(&home, &project(&home)),
+            compiled_pdf_path(&home, &project(&home), true),
             Err(Miss::Unknown(_))
         ));
         fs::remove_file(thesis.join("figures/tikz/plot.TEX")).unwrap();
@@ -557,23 +584,27 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            compiled_pdf_path(&home, &project(&home)),
+            compiled_pdf_path(&home, &project(&home), true),
             Err(Miss::Unknown(_))
         ));
         // The default itself compiling alone is the default's own PDF.
         fs::remove_file(thesis.join("paper/ch1.tex")).unwrap();
         fs::write(thesis.join("paper/main.tex"), "\\documentclass{standalone}").unwrap();
-        assert!(compiled_pdf_path(&home, &project(&home)).is_ok());
+        assert!(compiled_pdf_path(&home, &project(&home), true).is_ok());
         // Another document built here may be on screen, deleted since or not.
         fs::create_dir_all(thesis.join(".research/cache")).unwrap();
         let hashes = thesis.join(".research/cache/build-pdf-hashes.json");
         fs::write(&hashes, r#"{"paper/main.tex":"aa"}"#).unwrap();
-        assert!(compiled_pdf_path(&home, &project(&home)).is_ok());
+        assert!(compiled_pdf_path(&home, &project(&home), true).is_ok());
         for other in ["rebuttal.tex", "figures/gone.tex"] {
-            fs::write(&hashes, format!(r#"{{"paper/main.tex":"aa","{other}":"bb"}}"#)).unwrap();
+            fs::write(
+                &hashes,
+                format!(r#"{{"paper/main.tex":"aa","{other}":"bb"}}"#),
+            )
+            .unwrap();
             assert!(
                 matches!(
-                    compiled_pdf_path(&home, &project(&home)),
+                    compiled_pdf_path(&home, &project(&home), true),
                     Err(Miss::Unknown(_))
                 ),
                 "{other}"
@@ -586,7 +617,7 @@ mod tests {
         fs::create_dir_all(&figures).unwrap();
         fs::write(figures.join("fig.tex"), "\\documentclass{standalone}").unwrap();
         std::os::unix::fs::symlink(&figures, thesis.join("shared")).unwrap();
-        assert!(compiled_pdf_path(&home, &project(&home)).is_ok());
+        assert!(compiled_pdf_path(&home, &project(&home), true).is_ok());
         let _ = fs::remove_dir_all(home);
         let _ = fs::remove_dir_all(figures);
     }
@@ -599,17 +630,20 @@ mod tests {
         fs::create_dir_all(&engines).unwrap();
         let record = |json: &str| fs::write(engines.join("choices.json"), json).unwrap();
         record(r#"{"documents":{"paper/main.tex":"xelatex"},"marks":1}"#);
-        assert!(read(&home, &project(&home)).is_ok(), "chosen and rebuilt");
+        assert!(
+            read(&home, &project(&home), true).is_ok(),
+            "chosen and rebuilt"
+        );
         record(
             r#"{"documents":{"paper/main.tex":"xelatex"},"stale":{"paper/main.tex":2},"marks":2}"#,
         );
         assert!(matches!(
-            read(&home, &project(&home)),
+            read(&home, &project(&home), true),
             Err(Miss::Unknown(_))
         ));
         record("{");
         assert!(matches!(
-            read(&home, &project(&home)),
+            read(&home, &project(&home), true),
             Err(Miss::Unknown(_))
         ));
         let _ = fs::remove_dir_all(home);
@@ -622,7 +656,7 @@ mod tests {
         let research = home.join("projects/thesis/.research");
         let left_to_lattice = |name: &str, what: &str| {
             assert!(
-                matches!(read(&home, &project(&home)), Err(Miss::Unknown(_))),
+                matches!(read(&home, &project(&home), true), Err(Miss::Unknown(_))),
                 "{name}: {what}"
             );
         };
@@ -650,7 +684,10 @@ mod tests {
             fs::remove_file(path.parent().unwrap()).unwrap();
             fs::remove_dir(home.join("elsewhere")).unwrap();
         }
-        assert!(read(&home, &project(&home)).is_ok(), "no records left");
+        assert!(
+            read(&home, &project(&home), true).is_ok(),
+            "no records left"
+        );
         let _ = fs::remove_dir_all(home);
     }
 
@@ -661,5 +698,41 @@ mod tests {
         assert!(!compiles_alone("\\documentclass{article}"));
         assert!(!compiles_alone("\\documentclass[unclosed{standalone}"));
         assert!(!compiles_alone("% \\documentclass{standalone}"));
+    }
+
+    // Intent: a reload shows the PDF Lattice would show. 0.40.0's "build
+    // current document" puts any document with a class on screen, and the
+    // build still succeeds when its hash record cannot be written.
+    #[test]
+    fn another_document_with_a_class_is_left_to_the_newer_lattice() {
+        let home = home();
+        let thesis = home.join("projects/thesis");
+        fs::write(thesis.join("response.tex"), "\\documentclass{article}").unwrap();
+        fs::write(thesis.join("response.pdf"), "%PDF-1.5 answer to reviewers").unwrap();
+        fs::create_dir_all(thesis.join(".research/cache")).unwrap();
+        fs::write(
+            thesis.join(".research/cache/build-pdf-hashes.json"),
+            r#"{"paper/main.tex":"00"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            read(&home, &project(&home), false),
+            Err(Miss::Unknown(_))
+        ));
+        assert_eq!(
+            read(&home, &project(&home), true).unwrap().bytes,
+            b"%PDF-1.5 first"
+        );
+        // A chapter that only mentions a class in a comment is no document.
+        fs::write(
+            thesis.join("response.tex"),
+            "% \\documentclass{article}\n\\section{Answers}",
+        )
+        .unwrap();
+        assert_eq!(
+            read(&home, &project(&home), false).unwrap().bytes,
+            b"%PDF-1.5 first"
+        );
+        let _ = fs::remove_dir_all(home);
     }
 }

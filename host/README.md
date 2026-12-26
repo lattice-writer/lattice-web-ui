@@ -198,10 +198,10 @@ the session: that restarts Lattice headless.
   same file costs one small request, and a new one comes over plain HTTP.
   The gateway answers only for signed-in browsers and only for projects in
   the home folder. Whenever it cannot be sure which PDF Lattice would send,
-  Lattice is asked as before: the project has a `standalone` or `subfiles`
-  document or has built a second root document here, a document's engine
-  changed since its last build, or one of the project's build records is a
-  link or cannot be read.
+  Lattice is asked as before: the project has another document with its own
+  `\documentclass` (on 0.19.0, a `standalone` or `subfiles` one) or has built
+  a second root document here, a document's engine changed since its last
+  build, or one of the project's build records is a link or cannot be read.
 
 ## Update and roll back
 
