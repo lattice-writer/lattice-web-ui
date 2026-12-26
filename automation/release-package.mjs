@@ -33,7 +33,7 @@ export function pinnedLattice(text) {
   const releases = Array.isArray(manifest.releases) ? manifest.releases : [];
   if (!releases.length || !releases.some((entry) => entry.version === manifest.default) ||
       releases.some((entry) => !versionRegex.test(entry.version ?? "") || !digestRegex.test(entry.sha256 ?? "") ||
-        !/^https:\/\/github\.com\/leo1oel\/lattice\/releases\/download\//.test(entry.url ?? ""))) {
+        !/^https:\/\/github\.com\/lattice-writer\/lattice\/releases\/download\//.test(entry.url ?? ""))) {
     throw new Error("host/lattice-releases.json must pin Lattice releases by version, GitHub release URL and SHA-256.");
   }
   return { default: manifest.default, releases: releases.map(({ version, sha256 }) => ({ version, sha256 })) };
