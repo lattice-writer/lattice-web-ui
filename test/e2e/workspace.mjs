@@ -39,6 +39,10 @@ export async function openProject(page, at = origin, folder = project, { settle 
   await page.locator(".cm-content").first().waitFor({ timeout: 40_000 });
   if (settle) await page.waitForTimeout(2500);
   if ((await activeProject(page)) !== name) {
+    // The click leaves the editor, so Lattice saves and builds, and it asks
+    // before a switch in this tab that would stop the build.
+    const stopBuild = page.getByRole("dialog", { name: /^Switch away from / })
+      .getByRole("button", { name: "Switch project", exact: true });
     const tab = page.locator(`.project-tab[data-project-root$="/${name}"] .project-tab-name`);
     if (await tab.count()) {
       await tab.click();
@@ -46,8 +50,10 @@ export async function openProject(page, at = origin, folder = project, { settle 
       await page.locator(".project-title").first().click();
       await page.getByRole("menu").getByText(name, { exact: true }).first().click();
     }
-    await page.waitForFunction((wanted) => document.querySelector(".project-title > span")?.textContent.trim() === wanted,
-      name, { timeout: 20_000 });
+    const shown = page.locator(".project-title > span").first().getByText(name, { exact: true });
+    await shown.or(stopBuild).first().waitFor({ timeout: 20_000 });
+    if (await stopBuild.isVisible()) await stopBuild.click();
+    await shown.waitFor({ timeout: 20_000 });
     await page.locator(".cm-content").first().waitFor({ timeout: 40_000 });
   }
   assert.equal(await activeProject(page), name);

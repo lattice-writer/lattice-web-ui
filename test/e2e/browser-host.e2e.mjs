@@ -250,9 +250,10 @@ test("the Agent loads from its own origin through the gateway", { skip: (!proces
   // On the tailnet the owner needs no sign-in.
   if (!tailnet) await signInAsOwner(page);
   await openProject(page, tailnet || origin);
-  // The panel may already be open in this project's layout; Control+Alt+3 would then close it.
-  if (!(await page.locator(".synara-frame-shell").count())) await page.keyboard.press("Control+Alt+3");
-  await page.locator(".synara-frame-shell[data-ready]").first().waitFor({ timeout: 90_000 });
+  // Control+Alt+3 closes the panel only when it is on screen; one mounted behind
+  // another tab comes forward.
+  if (!(await page.locator(".synara-frame-shell:visible").count())) await page.keyboard.press("Control+Alt+3");
+  await page.locator(".synara-frame-shell[data-ready]:visible").first().waitFor({ timeout: 90_000 });
   // bubblewrap is optional. Without it the Agent runs, and says it is not sandboxed.
   if (process.env.LATTICE_E2E_UNSANDBOXED) await page.locator(".agent-guard-notice").first().waitFor({ timeout: 10_000 });
   const frame = page.frameLocator(`iframe[src^="${agentOrigin}/"]`);
