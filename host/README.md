@@ -22,9 +22,14 @@ changing what you see.
   Ubuntu's package into the host directory.
 - `dbus-run-session` (package `dbus`) and the WebKitGTK 4.1 runtime that Lattice
   uses (`libwebkit2gtk-4.1-0`).
-- Optionally bubblewrap (`bwrap`). With it, Lattice sandboxes its Agent. Where
-  it is missing or blocked (Ubuntu 24.04's AppArmor can block it), the Agent
-  runs without the sandbox, and its panel says so.
+- Optionally, for Lattice's Agent sandbox: bubblewrap (`bwrap`, not setuid),
+  FUSE 3 (`fuse3` and `/dev/fuse`), unprivileged user namespaces (Ubuntu
+  24.04's AppArmor restricts them) and Linux 6.12 or later with Landlock.
+  On an older kernel the sandbox starts only with “Run the agent with reduced
+  isolation” turned on in Settings › Agent › Environment.
+  Without the sandbox, Lattice 0.40.0 still runs the Agent: it puts back any
+  change the Agent makes to a `.bib` file when the turn ends, asks before
+  keeping one, and its panel says the sandbox is off.
 - TeX with `latexmk`. The agent CLIs (Claude Code, Codex) need to be signed in
   as the same user.
 - Tailscale on the host, or Caddy with a public hostname.
@@ -47,8 +52,10 @@ tailscale funnel --bg --https=10000 unix:$HOME/.local/share/lattice-host/agent.s
   tailnet only, use `tailscale serve` with the same sockets instead.
 - **Agent origin.** Lattice's Agent has a page of its own, so it needs a second
   origin on the same host.
-- **Projects.** Keep projects in an ordinary folder. Lattice's Agent refuses
-  projects inside hidden folders such as `~/.local/share`.
+- **Projects.** Keep projects in an ordinary folder. Lattice's Agent sandbox
+  does not cover projects inside hidden folders such as `~/.local/share`:
+  Lattice 0.40.0 reviews their `.bib` changes after each turn instead, and
+  0.19.0 refuses to run the Agent there.
 
 `install` downloads the Lattice release pinned in `lattice-releases.json`,
 checks its SHA-256, and starts three systemd user services:
