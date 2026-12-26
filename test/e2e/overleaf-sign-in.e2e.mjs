@@ -51,10 +51,28 @@ async function workspaceReturns(name) {
   assert.equal(page.context().pages().length, 1);
 }
 
+/** Print the caret offset the tab holds for this folder's main.tex, so that a
+ *  lost caret shows on which side of the restart it went. */
+async function noteCaret(when, folder) {
+  const stored = await page.evaluate((suffix) => {
+    const projects = JSON.parse(localStorage.getItem("lattice.file-view-states.v1") || "{}");
+    const root = Object.keys(projects).find((key) => key.endsWith(suffix));
+    return projects[root]?.["main.tex"]?.text?.cursor;
+  }, `/${basename(folder)}`);
+  const end = readFileSync(join(folder, "main.tex"), "utf8").trimEnd().length;
+  console.log(`caret ${when}: ${stored}; the text ends at ${end}`);
+}
+
 /** Only saved text is promised across a restart of Lattice, so this line is on
  *  disk before the restart; returns it. */
 async function savedLine(folder) {
   await editReachesDisk(page, folder);
+  // The caret outlives a restart only once it is on disk: the tab notes it
+  // 250 ms after it moves, and the WebKit keeping the copy for the next start
+  // writes it later still, unseen from here. Stopping the service kills that
+  // WebKit too.
+  await page.waitForTimeout(3000);
+  await noteCaret("before the restart", folder);
   return readFileSync(join(folder, "main.tex"), "utf8").trimEnd().split("\n").at(-1);
 }
 
@@ -116,6 +134,7 @@ test("a VNC sign-in session ends at disconnect and the open tab works during and
   await connectAndDisconnect(port, sharing.password());
   await backToHeadless(sharing.exit);
   await workspaceReturns(other);
+  await noteCaret("after the restart", second);
   await caretAfter(second, line);
 });
 
@@ -130,5 +149,6 @@ test("a dropped SSH session still goes back to headless", { timeout: 300_000 }, 
   sharing.child.kill("SIGHUP");
   await backToHeadless(sharing.exit);
   await workspaceReturns(shown);
+  await noteCaret("after the restart", folder);
   await caretAfter(folder, line);
 });

@@ -257,6 +257,6 @@ These come from Lattice, and are tracked in
 
 - **No terminal.** Lattice's terminal panel works only in its native window.
 - **Restarts.** If Lattice restarts, text typed in the last second before the
-  restart is lost.
+  restart is lost, and the cursor position from that second can be lost too.
 - **Memory.** Every workspace keeps a hidden WebKit view on the host, about
   200 MB each.
