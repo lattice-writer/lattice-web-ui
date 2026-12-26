@@ -31,10 +31,18 @@ before(async () => {
     res.end("<!doctype html><html><head></head><body>agent</body></html>");
   });
   await new Promise((r) => synara.listen(0, "127.0.0.1", r));
-  // A service the marker does not match.
-  const strangerPort = await freePort();
-  stranger = spawn("python3", ["-m", "http.server", String(strangerPort), "--bind", "127.0.0.1"], { stdio: "ignore", cwd: dir });
-  stranger.port = strangerPort;
+  // A service the marker does not match. It picks its own port: one chosen here
+  // is free until it binds, and a node server of a test file running alongside
+  // could take it, which the marker does match.
+  stranger = spawn("python3", ["-u", "-m", "http.server", "0", "--bind", "127.0.0.1"], { stdio: ["ignore", "pipe", "ignore"], cwd: dir });
+  stranger.port = await new Promise((resolve, reject) => {
+    let banner = "";
+    stranger.stdout.setEncoding("utf8").on("data", (chunk) => {
+      const port = /port (\d+)/.exec(banner += chunk)?.[1];
+      if (port) resolve(Number(port));
+    });
+    stranger.once("exit", (code) => reject(new Error(`the stranger service exited with ${code}`)));
+  });
   const [publicPort, agentPort] = [await freePort(), await freePort()];
   base = `http://127.0.0.1:${publicPort}`;
   agentBase = `http://127.0.0.1:${agentPort}`;
@@ -44,7 +52,7 @@ before(async () => {
     "--agent-listen", `127.0.0.1:${agentPort}`, "--agent-origin", agentBase, "--agent-process-marker", dirname(process.execPath),
   ], { stdio: ["ignore", "inherit", "inherit"] });
   for (let i = 0; i < 100; i++) {
-    try { await fetch(`${base}/__gateway/health`); await fetch(`http://127.0.0.1:${strangerPort}/`); break; } catch { await new Promise((r) => setTimeout(r, 50)); }
+    try { await fetch(`${base}/__gateway/health`); break; } catch { await new Promise((r) => setTimeout(r, 50)); }
   }
   token = readFileSync(join(dir, "access-token"), "utf8").trim();
 });
