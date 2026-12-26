@@ -89,10 +89,15 @@ class Server:
 
     def __init__(self):
         self.files = {}
-        files = self.files
+        self.raw = {}  # path -> the bytes sent in place of a whole HTTP answer
+        files, raw = self.files, self.raw
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path in raw:
+                    with contextlib.suppress(ConnectionError):
+                        self.wfile.write(raw[self.path])
+                    return
                 body = files.get(self.path)
                 if body is None:
                     self.send_error(404)
@@ -625,6 +630,40 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertIn("checksum mismatch", self.state("status.json")["error"])
         self.assertFalse(self.marker.exists(), "nothing ran")
         self.assertFalse((self.root / "kits/0.9.0").exists())
+
+    # Intent (bug fix): a download or checksum fetch that gets incomplete or
+    # invalid HTTP ends the update as failed and says why.
+    def test_a_download_in_broken_http_fails_the_update_and_says_why(self):
+        self.assertEqual(self.run_tool("check-update"), 0)
+        assets = ("/dl/SHA256SUMS-v0.9.0.txt", "/dl/lattice-remote-host-0.9.0-linux-x86_64.tar.gz")
+        for path in assets:
+            for name, broken in BROKEN_ANSWERS.items():
+                with self.subTest(name, path=path):
+                    self.server.raw.clear()
+                    self.server.raw[path] = broken
+                    (self.root / "state/update/status.json").unlink(missing_ok=True)
+                    self.request("0.9.0")
+                    self.assertEqual(self.run_tool("self-update", "--wait", "2"), 1)
+                    status = self.state("status.json")
+                    self.assertEqual(status["phase"], "failed")
+                    self.assertIn(f"{path} gave an incomplete or invalid HTTP answer", status["error"])
+                    self.assertFalse(self.marker.exists(), "nothing ran")
+                    self.assertEqual(list((self.root / "kits").glob(".download-*")), [])
+
+    def test_check_now_records_broken_http_and_does_without_the_version_list(self):
+        for path in ("/api/releases/latest", "/dl/release-v0.9.0.json"):
+            for name, broken in BROKEN_ANSWERS.items():
+                with self.subTest(name, path=path):
+                    self.server.raw.clear()
+                    self.server.raw[path] = broken
+                    self.assertEqual(self.run_tool("check-update"), 1)
+                    self.assertIn(f"{path} gave an incomplete or invalid HTTP answer", self.state("check-failed.json")["error"])
+        for name, broken in BROKEN_ANSWERS.items():
+            with self.subTest(name, path="the version list"):
+                self.server.raw.clear()
+                self.server.raw["/api/releases?per_page=30"] = broken
+                self.assertEqual(self.run_tool("check-update"), 0)
+                self.assertEqual([r["version"] for r in self.state("available.json")["releases"]], ["0.9.0"])
 
     def test_a_busy_host_is_not_updated(self):
         self.assertEqual(self.run_tool("check-update"), 0)

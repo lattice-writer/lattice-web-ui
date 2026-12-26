@@ -108,14 +108,33 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+@contextlib.contextmanager
+def web_answer(request: urllib.request.Request, timeout: float):
+    """urlopen for a release file: HTTP that is cut short or invalid is a HostError.
+    urllib lets http.client's errors through, and they are neither OSError nor ValueError."""
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            yield response
+    except http.client.HTTPException as error:
+        raise HostError(f"{request.full_url} gave an incomplete or invalid HTTP answer ({type(error).__name__}).") from error
+
+
+def require_whole(response: http.client.HTTPResponse) -> None:
+    """Call after reading to the end: read(n) hands over a body shorter than its
+    Content-Length without an error."""
+    if response.length:
+        raise http.client.IncompleteRead(b"", response.length)
+
+
 def download(url: str, target: Path, expected_sha256: str) -> None:
     if url.startswith("file://"):
         shutil.copyfile(url[len("file://"):], target)
     else:
         say(f"downloading {url}")
         request = urllib.request.Request(url, headers={"User-Agent": "lattice-host"})
-        with urllib.request.urlopen(request, timeout=120) as response, target.open("wb") as out:
+        with web_answer(request, timeout=120) as response, target.open("wb") as out:
             shutil.copyfileobj(response, out, 1 << 20)
+            require_whole(response)
     actual = sha256_file(target)
     if actual != expected_sha256:
         target.unlink(missing_ok=True)
@@ -603,8 +622,11 @@ def fetch(url: str, limit: int = 4 << 20) -> bytes:
     if not url.startswith("https://") and not os.environ.get("LATTICE_HOST_RELEASES_API"):
         raise HostError(f"refusing to fetch {url}: only https:// addresses are used.")
     request = urllib.request.Request(url, headers={"User-Agent": "lattice-host", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read(limit)
+    with web_answer(request, timeout=60) as response:
+        data = response.read(limit)
+        if len(data) < limit:
+            require_whole(response)
+        return data
 
 
 def gateway_version(port: int) -> str | None:
@@ -892,7 +914,7 @@ def check_update(root: Path, folder: Path) -> None:
     # only for reading; the latest release alone decides what is offered.
     try:
         listed = json.loads(fetch(f"{api}/releases?per_page=30"))
-    except (OSError, ValueError):
+    except (HostError, OSError, ValueError):
         listed = []
     notes = {}
     for entry in [release, *(listed if isinstance(listed, list) else [])]:
