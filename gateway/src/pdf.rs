@@ -15,8 +15,12 @@
 //! keeps one thing in memory the gateway cannot see: after a build of a
 //! `standalone` figure or a `subfiles` chapter opened in the editor, the PDF
 //! shown is that document's until the next build of anything else
-//! (`compile_root::ONE_OFF_ROOTS`). So when a project has such a document,
-//! the answer is `Unknown` and the tab asks Lattice as before.
+//! (`compile_root::ONE_OFF_ROOTS`); in 0.40.0 "build current document" does
+//! the same with any root. And 0.40.0 refuses to read a PDF made before its
+//! document's engine changed (`document_engine::read_released`). So when a
+//! project has a document that compiles alone, another document built here,
+//! or an engine change still to be built, the answer is `Unknown` and the tab
+//! asks Lattice as before.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -32,6 +36,8 @@ const HASHES: &str = ".research/cache/build-pdf-hashes.json";
 /// Entries looked at for a document that compiles alone; past this the
 /// project is too big to be sure of quickly, and Lattice is asked instead.
 const MAX_WALK: usize = 20_000;
+/// Lattice 0.40.0's engine choices; `stale` names the PDFs it holds back.
+const ENGINES: &str = ".research/document-engines/choices.json";
 /// A PDF larger than this is left to Lattice.
 pub const MAX_PDF: u64 = 256 * 1024 * 1024;
 
@@ -215,11 +221,9 @@ fn normal(relative: &Path) -> Vec<std::ffi::OsString> {
 /// Symbolic links are not followed: Lattice refuses a document behind one.
 /// Git's own folder holds no document the editor opens.
 ///
-/// Such a document deleted since its build is still the one Lattice reads,
-/// its PDF left beside where it was. Each build that writes a PDF records
-/// its document in `HASHES` (`shown_pdf::record_hash`), and only the next
-/// build forgets deleted ones, so one recorded there whose `.tex` is gone
-/// counts too.
+/// Each build that writes a PDF records its document in `HASHES`
+/// (`shown_pdf::record_hash`), so another one recorded there may be the one
+/// on screen too, even deleted since.
 fn may_show_another(root: &Path, default: &str) -> Result<bool, Miss> {
     let default = normal(Path::new(default));
     let recorded: BTreeMap<String, serde_json::Value> = fs::read(root.join(HASHES))
@@ -228,7 +232,7 @@ fn may_show_another(root: &Path, default: &str) -> Result<bool, Miss> {
         .unwrap_or_default();
     if recorded
         .keys()
-        .any(|document| normal(Path::new(document)) != default && !root.join(document).is_file())
+        .any(|document| normal(Path::new(document)) != default)
     {
         return Ok(true);
     }
@@ -275,14 +279,31 @@ fn may_show_another(root: &Path, default: &str) -> Result<bool, Miss> {
     Ok(false)
 }
 
+/// Whether Lattice may be holding a PDF back as made by another engine. A
+/// record that cannot be read holds every PDF back there.
+fn awaits_rebuild(root: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Engines {
+        #[serde(default)]
+        stale: BTreeMap<String, u64>,
+    }
+    match fs::read(root.join(ENGINES)) {
+        Ok(raw) => serde_json::from_slice::<Engines>(&raw).map_or(true, |e| !e.stale.is_empty()),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
+}
+
 /// Where `read_compiled_pdf` reads the PDF of the project at `asked`, when
 /// the gateway can be sure, inside `home`.
 pub fn compiled_pdf_path(home: &Path, asked: &str) -> Result<PathBuf, Miss> {
     let root = project_root(home, asked)?;
     let document = default_document(&root)?;
+    if awaits_rebuild(&root) {
+        return Err(Miss::Unknown("A document's engine changed since its last build."));
+    }
     if may_show_another(&root, &document)? {
         return Err(Miss::Unknown(
-            "A standalone or subfiles document may be the one on screen.",
+            "Another document may be the one on screen.",
         ));
     }
     Ok(safe_path(&root, &document)?.with_extension("pdf"))
@@ -525,20 +546,21 @@ mod tests {
         fs::remove_file(thesis.join("paper/ch1.tex")).unwrap();
         fs::write(thesis.join("paper/main.tex"), "\\documentclass{standalone}").unwrap();
         assert!(compiled_pdf_path(&home, &project(&home)).is_ok());
-        // One built and deleted since: Lattice still reads its PDF until the next build.
+        // Another document built here may be on screen, deleted since or not.
         fs::create_dir_all(thesis.join(".research/cache")).unwrap();
         let hashes = thesis.join(".research/cache/build-pdf-hashes.json");
-        fs::write(&hashes, r#"{"paper/main.tex":"aa","rebuttal.tex":"bb"}"#).unwrap();
+        fs::write(&hashes, r#"{"paper/main.tex":"aa"}"#).unwrap();
         assert!(compiled_pdf_path(&home, &project(&home)).is_ok());
-        fs::write(
-            &hashes,
-            r#"{"paper/main.tex":"aa","figures/gone.tex":"cc"}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            compiled_pdf_path(&home, &project(&home)),
-            Err(Miss::Unknown(_))
-        ));
+        for other in ["rebuttal.tex", "figures/gone.tex"] {
+            fs::write(&hashes, format!(r#"{{"paper/main.tex":"aa","{other}":"bb"}}"#)).unwrap();
+            assert!(
+                matches!(
+                    compiled_pdf_path(&home, &project(&home)),
+                    Err(Miss::Unknown(_))
+                ),
+                "{other}"
+            );
+        }
         fs::remove_file(&hashes).unwrap();
         // One behind a symbolic link cannot be opened as a root.
         let figures =
@@ -549,6 +571,30 @@ mod tests {
         assert!(compiled_pdf_path(&home, &project(&home)).is_ok());
         let _ = fs::remove_dir_all(home);
         let _ = fs::remove_dir_all(figures);
+    }
+
+    // Lattice 0.40.0 refuses the old PDF after an engine change.
+    #[test]
+    fn a_pdf_lattice_holds_back_is_left_to_lattice() {
+        let home = home();
+        let engines = home.join("projects/thesis/.research/document-engines");
+        fs::create_dir_all(&engines).unwrap();
+        let record = |json: &str| fs::write(engines.join("choices.json"), json).unwrap();
+        record(r#"{"documents":{"paper/main.tex":"xelatex"},"marks":1}"#);
+        assert!(read(&home, &project(&home)).is_ok(), "chosen and rebuilt");
+        record(
+            r#"{"documents":{"paper/main.tex":"xelatex"},"stale":{"paper/main.tex":2},"marks":2}"#,
+        );
+        assert!(matches!(
+            read(&home, &project(&home)),
+            Err(Miss::Unknown(_))
+        ));
+        record("{");
+        assert!(matches!(
+            read(&home, &project(&home)),
+            Err(Miss::Unknown(_))
+        ));
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]

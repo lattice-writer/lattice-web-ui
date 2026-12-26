@@ -358,7 +358,7 @@
               return invoke(command, args, options);
             }
           }
-          if (command === "open_project_window") {
+          if (command === "open_project_window" && !headless) {
             const shown = await invoke("project_shown_elsewhere", { path: args?.path }).catch(() => false);
             if (shown === true) await releaseFromHiddenWindow(invoke, args?.path);
             return invoke(command, args, options);

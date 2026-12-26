@@ -590,3 +590,19 @@ test("a browser that offers no extension, or one the gateway declines, gets a pl
     client.socket.destroy();
   }
 });
+
+// Lattice restarts for an update and around Overleaf's sign-in, and its page
+// reloads the tab at once: that reload has to lead back to the workspace.
+// Kept last: it stops the stand-in for Lattice.
+test("a page load while Lattice is restarting retries by itself", { skip }, async () => {
+  const owner = cookieOf(await post("/__gateway/api/login", { token }));
+  // Not awaited: the tunnels earlier tests upgraded never close by themselves.
+  upstream.close();
+  upstream.closeAllConnections();
+  const page = await fetch(`${base}/`, { headers: { Cookie: owner, Accept: "text/html,application/xhtml+xml" } });
+  assert.equal(page.status, 502);
+  assert.match(page.headers.get("content-type"), /^text\/html/);
+  assert.match(await page.text(), /<meta http-equiv="refresh" content="1">/);
+  const other = await fetch(`${base}/assets/app.js`, { headers: { Cookie: owner, Accept: "*/*" } });
+  assert.equal(other.headers.get("content-type"), "application/json");
+});

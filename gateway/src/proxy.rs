@@ -11,7 +11,7 @@ use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Empty};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::net::SocketAddr;
@@ -238,6 +238,22 @@ fn bad_gateway() -> Response<Body> {
     response
 }
 
+/// For a page load: a tab reloads as soon as its connection to Lattice drops,
+/// which during a restart is before Lattice answers again.
+fn restarting_page() -> Response<Body> {
+    let mut response = Response::new(full(
+        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="1"><title>Lattice</title><p>Lattice is starting on this host. This page reloads by itself.</p>"#,
+    ));
+    *response.status_mut() = StatusCode::BAD_GATEWAY;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// Forward `req`. `principal` names who opened it; a revocation broadcast with
 /// that name closes any tunnel it holds.
 pub async fn forward(
@@ -296,6 +312,12 @@ pub async fn forward(
         .await;
     }
 
+    let page_load = req.method() == Method::GET
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"));
     let (mut parts, body) = req.into_parts();
     parts.uri = uri;
     parts.headers = headers;
@@ -342,6 +364,7 @@ pub async fn forward(
             parts.headers.remove(header::CONTENT_ENCODING);
             Response::from_parts(parts, full(text))
         }
+        Err(_) if page_load => restarting_page(),
         Err(_) => bad_gateway(),
     }
 }

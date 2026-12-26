@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import stat
 import sys
 import tarfile
@@ -136,12 +137,11 @@ class HostKitTest(unittest.TestCase):
         self.assertNotIn("WAYLAND_DISPLAY", launcher)
 
     def test_a_release_that_takes_a_public_origin_runs_headless(self):
-        # LAWU-6: Lattice 0.40.0 is given the origin it is served on, as a browser writes it.
+        # Lattice compares origins byte for byte, so it is given the one a browser writes.
         self.assertEqual(self.install("--public-origin", "https://W.Example.TS.net:8443"), 0)
         self.assertIn("current/squashfs-root/AppRun --browser-host --headless "
                       "--browser-public-origin https://w.example.ts.net:8443\n", self.launcher())
         self.assertNotIn("--rewrite-loopback-page", self.gateway_unit())
-        self.assertNotIn("--open-requests", self.gateway_unit())
         self.assertFalse((self.root / "bin/xdg-open").exists())
         self.assertEqual((self.root / "releases/0.40.0/squashfs-root/usr/bin/xdg-open").read_text(), "#!/bin/sh\necho bundled-opener\n")
 
@@ -169,47 +169,105 @@ class HostKitTest(unittest.TestCase):
         self.assertIn("--agent-listen 127.0.0.1:18491 --agent-origin https://w.example.ts.net:10000", unit)
         self.assertIn(f"--agent-process-marker {self.root / 'releases'}", unit)
 
-    def overleaf_login(self, x11vnc_does):
-        """Run overleaf-login with a stand-in x11vnc; return the launcher at each Lattice restart and at sharing."""
+    def fake_services(self, healthy=lambda restarts: True):
+        """Record the launcher at each Lattice restart; `healthy` answers for the services."""
+        restarts = []
+        def systemctl(*args, check=True):
+            if args[0] == "restart" and "lattice-browser-host.service" in args:
+                restarts.append(self.launcher())
+        self.tool.systemctl = systemctl
+        self.tool.lattice_healthy = lambda *args, **kwargs: healthy(restarts)
+        return restarts
+
+    def overleaf_login(self, x11vnc_does, restarts=None, exit_code=0):
+        """Run overleaf-login with a stand-in x11vnc; return the launcher at each restart and at sharing."""
         self.assertEqual(self.install(), 0)
         tools = Path(self.temp.name) / "tools"
         tools.mkdir()
         x11vnc = tools / "x11vnc"
-        shared = Path(self.temp.name) / "shared-launcher.txt"
+        shared = Path(self.temp.name) / "shared"
+        quote = self.tool.shell_quote
         x11vnc.write_text('#!/bin/sh\n'
                           'if [ "$1" = -storepasswd ]; then echo stored > "$3"; exit 0; fi\n'
-                          f'cp {self.tool.shell_quote(str(self.root / "bin/run-lattice"))} {self.tool.shell_quote(str(shared))}\n'
+                          f'mkdir {quote(str(shared))}\n'
+                          f'cp {quote(str(self.root / "bin/run-lattice"))} {quote(str(self.root / "bin/xdg-open"))} {quote(str(shared))}\n'
+                          f'cp {quote(str(self.root / "current/squashfs-root/usr/bin/xdg-open"))} {quote(str(shared / "bundled"))}\n'
                           f'{x11vnc_does}\n')
         x11vnc.chmod(0o755)
-        restarts = []
-        def systemctl(*args, check=True):
-            if args[0] == "restart":
-                restarts.append(self.launcher())
-        self.tool.systemctl = systemctl
-        self.tool.lattice_healthy = lambda *args, **kwargs: True
+        if restarts is None:
+            restarts = self.fake_services()
         path = os.environ["PATH"]
         os.environ["PATH"] = f"{tools}{os.pathsep}{path}"
         try:
-            self.assertEqual(self.run_tool("overleaf-login"), 0)
+            self.assertEqual(self.run_tool("overleaf-login"), exit_code)
         finally:
             os.environ["PATH"] = path
-        return restarts, shared.read_text()
+        return restarts, shared
 
     def test_overleaf_sign_in_runs_lattice_with_a_window_then_headless_again(self):
-        # LAWU-6: a headless Lattice refuses Overleaf's sign-in window.
+        # A headless Lattice refuses Overleaf's sign-in window; with a window it
+        # hands projects to the system opener, which the gateway must still hear.
         restarts, shared = self.overleaf_login("exit 0")
-        self.assertNotIn("--headless", shared)
-        self.assertIn("--browser-public-origin https://w.example.ts.net", shared)
-        self.assertEqual(restarts[0], shared)
+        launcher = (shared / "run-lattice").read_text()
+        self.assertNotIn("--headless", launcher)
+        self.assertIn("--browser-public-origin https://w.example.ts.net", launcher)
+        self.assertEqual((shared / "bundled").read_text(), (shared / "xdg-open").read_text())
+        self.assertEqual(restarts[0], launcher)
         self.assertEqual(len(restarts), 2)
         self.assertIn("--browser-host --headless", restarts[1])
         self.assertEqual(self.launcher(), restarts[1])
+        self.assertFalse((self.root / "bin/xdg-open").exists())
 
     def test_an_interrupted_overleaf_sign_in_still_goes_back_to_headless(self):
-        # LAWU-6: closing the SSH session must not leave Lattice with a window.
-        restarts, _ = self.overleaf_login("kill -HUP $PPID\nsleep 5")
+        # Closing the SSH session must not leave Lattice with a window.
+        restarts, _ = self.overleaf_login("kill -HUP $PPID\nexec sleep 30")
+        self.assertEqual(len(restarts), 2)
         self.assertIn("--browser-host --headless", restarts[-1])
+
+    def test_a_hangup_while_going_back_to_headless_does_not_stop_it(self):
+        def hang_up(restarts):
+            if len(restarts) == 2:
+                os.kill(os.getpid(), signal.SIGHUP)
+            return True
+        self.overleaf_login("exit 0", restarts=self.fake_services(hang_up))
         self.assertIn("--browser-host --headless", self.launcher())
+
+    def test_an_overleaf_sign_in_that_cannot_go_back_to_headless_fails(self):
+        restarts = self.fake_services(lambda restarts: len(restarts) < 2)
+        self.overleaf_login("exit 0", restarts=restarts, exit_code=1)
+
+    def test_a_sign_in_window_that_does_not_start_still_goes_back_to_headless(self):
+        restarts = self.fake_services(lambda restarts: len(restarts) != 1)
+        self.overleaf_login("exit 0", restarts=restarts, exit_code=1)
+        self.assertIn("--browser-host --headless", restarts[-1])
+
+    def test_an_update_waits_for_the_overleaf_sign_in_to_end(self):
+        answer = Path(self.temp.name) / "update-exit.txt"
+        quote = self.tool.shell_quote
+        update = " ".join(map(quote, [sys.executable, str(TOOL), "--root", str(self.root), "update", "--to", "0.19.0",
+                                      "--no-start", "--manifest", str(self.manifest), "--gateway-binary", str(self.gateway)]))
+        self.overleaf_login(f"{update}\necho $? > {quote(str(answer))}")
+        self.assertEqual(answer.read_text(), "1\n")
+        self.assertEqual(os.readlink(self.root / "current"), "releases/0.40.0")
+
+    def failed_update(self, old, new):
+        self.assertEqual(self.install("--version", old), 0)
+        verified = []
+        self.tool.verify_page = lambda entry: verified.append(entry["version"])
+        self.fake_services(lambda restarts: len(restarts) != 1)
+        self.assertEqual(self.run_tool("update", "--to", new, "--manifest", str(self.manifest), "--gateway-binary", str(self.gateway)), 1)
+        self.assertEqual(os.readlink(self.root / "current"), f"releases/{old}")
+        return verified
+
+    def test_a_failed_update_from_0_19_brings_its_page_rewrites_back(self):
+        self.assertEqual(self.failed_update("0.19.0", "0.40.0"), ["0.19.0"])
+        self.assertIn("current/squashfs-root/AppRun --browser-host\n", self.launcher())
+        self.assertIn("--rewrite-loopback-page", self.gateway_unit())
+
+    def test_a_failed_update_from_0_40_stays_headless(self):
+        self.assertEqual(self.failed_update("0.40.0", "0.19.0"), ["0.40.0"])
+        self.assertIn("--browser-host --headless", self.launcher())
+        self.assertNotIn("--rewrite-loopback-page", self.gateway_unit())
 
     def test_warns_about_projects_in_hidden_folders(self):
         home = Path(self.temp.name) / "home"
@@ -415,6 +473,15 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertIn("checksum mismatch", self.state("status.json")["error"])
         self.assertFalse(self.marker.exists(), "nothing ran")
         self.assertFalse((self.root / "kits/0.9.0").exists())
+
+    def test_a_busy_host_is_not_updated(self):
+        self.assertEqual(self.run_tool("check-update"), 0)
+        self.request("0.9.0")
+        with self.tool.host_lock(self.root):
+            self.assertEqual(self.run_tool("self-update", "--wait", "2"), 1)
+        self.assertIn("another lattice-host command", self.state("status.json")["error"])
+        self.assertFalse(self.marker.exists(), "nothing ran")
+        self.assertEqual(os.readlink(self.root / "kit"), "kits/0.8.3")
 
     def test_only_the_offered_newer_version_is_installed(self):
         self.assertEqual(self.run_tool("check-update"), 0)
