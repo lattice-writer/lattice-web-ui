@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
@@ -11,9 +11,7 @@ const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packPlugin = join(repoRoot, "scripts/pack-plugin.mjs");
 
 function scratch(t) {
-  // release-package.mjs prints nothing when started through a symlinked path, and macOS's
-  // temporary folder is one.
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "lattice-pack-contents-")));
+  const directory = mkdtempSync(join(tmpdir(), "lattice-pack-contents-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }

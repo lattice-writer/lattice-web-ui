@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { currentPull, githubApi, parsePullRequest, pullFiles } from "./pr-github.mjs";
@@ -114,7 +115,7 @@ async function main() {
   else throw new Error("Expected plan or publish.");
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
