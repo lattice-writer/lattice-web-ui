@@ -22,6 +22,7 @@
 //! or an engine change still to be built, the answer is `Unknown` and the tab
 //! asks Lattice as before.
 
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -214,6 +215,25 @@ fn normal(relative: &Path) -> Vec<std::ffi::OsString> {
         .collect()
 }
 
+/// A record Lattice keeps in the project at `root`, the default when there is
+/// none. `Unknown` when the gateway cannot be sure what Lattice makes of it: a
+/// link on its path, which Lattice refuses, or bytes that are not the record.
+fn record<T: DeserializeOwned + Default>(root: &Path, relative: &str) -> Result<T, Miss> {
+    let unsure = || Miss::Unknown("A build record of the project could not be read.");
+    let mut cursor = root.to_path_buf();
+    for part in Path::new(relative).components() {
+        cursor.push(part);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(unsure()),
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(T::default()),
+            Err(_) => return Err(unsure()),
+        }
+    }
+    let raw = fs::read(&cursor).map_err(|_| unsure())?;
+    serde_json::from_slice(&raw).map_err(|_| unsure())
+}
+
 /// Whether a build may have left another document's PDF on screen: some
 /// `.tex` other than `default` compiles alone, so opening it in the editor
 /// and building makes it the one `read_compiled_pdf` reads until the next
@@ -226,10 +246,7 @@ fn normal(relative: &Path) -> Vec<std::ffi::OsString> {
 /// on screen too, even deleted since.
 fn may_show_another(root: &Path, default: &str) -> Result<bool, Miss> {
     let default = normal(Path::new(default));
-    let recorded: BTreeMap<String, serde_json::Value> = fs::read(root.join(HASHES))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default();
+    let recorded: BTreeMap<String, String> = record(root, HASHES)?;
     if recorded
         .keys()
         .any(|document| normal(Path::new(document)) != default)
@@ -279,18 +296,16 @@ fn may_show_another(root: &Path, default: &str) -> Result<bool, Miss> {
     Ok(false)
 }
 
-/// Whether Lattice may be holding a PDF back as made by another engine. A
-/// record that cannot be read holds every PDF back there.
-fn awaits_rebuild(root: &Path) -> bool {
-    #[derive(Deserialize)]
-    struct Engines {
-        #[serde(default)]
-        stale: BTreeMap<String, u64>,
-    }
-    match fs::read(root.join(ENGINES)) {
-        Ok(raw) => serde_json::from_slice::<Engines>(&raw).map_or(true, |e| !e.stale.is_empty()),
-        Err(error) => error.kind() != ErrorKind::NotFound,
-    }
+/// Lattice's `document_engine::Store`, every field typed as there: Lattice
+/// refuses the whole record, and every PDF with it, when one does not fit.
+#[derive(Deserialize, Default)]
+struct Engines {
+    #[serde(default, rename = "documents")]
+    _documents: BTreeMap<String, String>,
+    #[serde(default)]
+    stale: BTreeMap<String, u64>,
+    #[serde(default, rename = "marks")]
+    _marks: u64,
 }
 
 /// Where `read_compiled_pdf` reads the PDF of the project at `asked`, when
@@ -298,7 +313,7 @@ fn awaits_rebuild(root: &Path) -> bool {
 pub fn compiled_pdf_path(home: &Path, asked: &str) -> Result<PathBuf, Miss> {
     let root = project_root(home, asked)?;
     let document = default_document(&root)?;
-    if awaits_rebuild(&root) {
+    if !record::<Engines>(&root, ENGINES)?.stale.is_empty() {
         return Err(Miss::Unknown("A document's engine changed since its last build."));
     }
     if may_show_another(&root, &document)? {
@@ -377,8 +392,11 @@ mod tests {
         assert_eq!(path, canon.join("projects/thesis/paper/main.pdf"));
         let read = read(&home, &project(&home)).unwrap();
         assert_eq!(read.bytes, b"%PDF-1.5 first");
-        assert_eq!(read.tag, tag_of(b"%PDF-1.5 first"));
-        assert!(read.tag.ends_with("-14\""), "{}", read.tag);
+        // SHA-256 and size of the sample, worked out with shasum.
+        assert_eq!(
+            read.tag,
+            "\"sha256-f9fcff794d4b2875d2ea469fdf6afd896a8b3be83b6ed6d2dd89ab6f9c7f8b30-14\""
+        );
         // Without a marked default, the first listed.
         let first = MANIFEST_JSON.replace("\"isDefault\":true", "\"isDefault\":false");
         fs::write(home.join("projects/thesis/.research/project.json"), first).unwrap();
@@ -594,6 +612,45 @@ mod tests {
             read(&home, &project(&home)),
             Err(Miss::Unknown(_))
         ));
+        let _ = fs::remove_dir_all(home);
+    }
+
+    // Intent: the cache answers only when it is sure what Lattice would send.
+    #[test]
+    fn a_record_the_gateway_cannot_be_sure_of_is_left_to_lattice() {
+        let home = home();
+        let research = home.join("projects/thesis/.research");
+        let left_to_lattice = |name: &str, what: &str| {
+            assert!(
+                matches!(read(&home, &project(&home)), Err(Miss::Unknown(_))),
+                "{name}: {what}"
+            );
+        };
+        for (name, wrong) in [
+            ("document-engines/choices.json", r#"{"documents":[]}"#),
+            ("document-engines/choices.json", r#"{"marks":"2"}"#),
+            ("cache/build-pdf-hashes.json", "{"),
+            ("cache/build-pdf-hashes.json", r#"{"paper/main.tex":1}"#),
+        ] {
+            let path = research.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, wrong).unwrap();
+            left_to_lattice(name, wrong);
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            left_to_lattice(name, "a folder in its place");
+            fs::remove_dir(&path).unwrap();
+            fs::write(home.join("record.json"), "{}").unwrap();
+            std::os::unix::fs::symlink(home.join("record.json"), &path).unwrap();
+            left_to_lattice(name, "a link");
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            fs::create_dir(home.join("elsewhere")).unwrap();
+            std::os::unix::fs::symlink(home.join("elsewhere"), path.parent().unwrap()).unwrap();
+            left_to_lattice(name, "a linked folder");
+            fs::remove_file(path.parent().unwrap()).unwrap();
+            fs::remove_dir(home.join("elsewhere")).unwrap();
+        }
+        assert!(read(&home, &project(&home)).is_ok(), "no records left");
         let _ = fs::remove_dir_all(home);
     }
 

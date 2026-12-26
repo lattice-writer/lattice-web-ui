@@ -603,6 +603,9 @@ test("a page load while Lattice is restarting retries by itself", { skip }, asyn
   assert.equal(page.status, 502);
   assert.match(page.headers.get("content-type"), /^text\/html/);
   assert.match(await page.text(), /<meta http-equiv="refresh" content="1">/);
-  const other = await fetch(`${base}/assets/app.js`, { headers: { Cookie: owner, Accept: "*/*" } });
-  assert.equal(other.headers.get("content-type"), "application/json");
+  // Every other request fails as it did, a page load elsewhere included.
+  for (const [path, accept] of [["/assets/app.js", "*/*"], ["/elsewhere", "text/html"]]) {
+    const other = await fetch(`${base}${path}`, { headers: { Cookie: owner, Accept: accept } });
+    assert.equal(other.headers.get("content-type"), "application/json", path);
+  }
 });

@@ -3,6 +3,7 @@
 Run: python3 test/host_kit.py
 """
 
+import contextlib
 import hashlib
 import http.server
 import importlib.util
@@ -11,6 +12,7 @@ import json
 import os
 import signal
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -218,6 +220,36 @@ class HostKitTest(unittest.TestCase):
         self.assertEqual(self.launcher(), restarts[1])
         self.assertFalse((self.root / "bin/xdg-open").exists())
 
+    def assert_bundled_opener_is_the_releases_own(self):
+        bundled = self.root / "current/squashfs-root/usr/bin/xdg-open"
+        self.assertEqual(bundled.read_text(), "#!/bin/sh\necho bundled-opener\n")
+        self.assertFalse((self.root / "bin/xdg-open").exists())
+
+    def test_the_sign_in_leaves_no_opener_behind(self):
+        # The opener serves the session with a window only.
+        self.overleaf_login("exit 0")
+        self.assert_bundled_opener_is_the_releases_own()
+
+    def test_a_sign_in_that_cannot_go_back_leaves_no_opener_behind(self):
+        self.overleaf_login("exit 0", restarts=self.fake_services(lambda restarts: len(restarts) < 2), exit_code=1)
+        self.assert_bundled_opener_is_the_releases_own()
+
+    def test_an_opener_gives_way_to_the_link_or_nothing_that_was_there(self):
+        usr_bin = Path(self.temp.name) / "usr-bin"
+        usr_bin.mkdir()
+        opener = Path(self.temp.name) / "opener"
+        opener.write_text(f"#!/bin/sh\n{self.tool.OPENER_MARK}\n")
+        bundled = usr_bin / "xdg-open"
+        for given in ("gio-open", None):
+            if given:
+                bundled.symlink_to(given)
+            self.tool.set_bundled_opener(usr_bin, opener)
+            self.tool.set_bundled_opener(usr_bin, opener)
+            self.tool.set_bundled_opener(usr_bin, None)
+            self.assertEqual(os.readlink(bundled) if bundled.is_symlink() else None, given)
+            self.assertEqual(os.path.lexists(bundled), bool(given))
+            bundled.unlink(missing_ok=True)
+
     def test_an_interrupted_overleaf_sign_in_still_goes_back_to_headless(self):
         # Closing the SSH session must not leave Lattice with a window.
         restarts, _ = self.overleaf_login("kill -HUP $PPID\nexec sleep 30")
@@ -241,33 +273,93 @@ class HostKitTest(unittest.TestCase):
         self.overleaf_login("exit 0", restarts=restarts, exit_code=1)
         self.assertIn("--browser-host --headless", restarts[-1])
 
+    def update_command(self):
+        return [sys.executable, str(TOOL), "--root", str(self.root), "update", "--to", "0.19.0",
+                "--no-start", "--manifest", str(self.manifest), "--gateway-binary", str(self.gateway)]
+
+    def test_an_update_waits_while_a_failed_sign_in_window_is_undone(self):
+        answers = []
+        def healthy(restarts):
+            if len(restarts) != 1:
+                return True
+            answers.append(subprocess.run(self.update_command(), capture_output=True).returncode)
+            return False
+        self.overleaf_login("exit 0", restarts=self.fake_services(healthy), exit_code=1)
+        self.assertEqual(answers, [1])
+        self.assertEqual(os.readlink(self.root / "current"), "releases/0.40.0")
+        self.assertIn("--browser-host --headless", self.launcher())
+
     def test_an_update_waits_for_the_overleaf_sign_in_to_end(self):
         answer = Path(self.temp.name) / "update-exit.txt"
         quote = self.tool.shell_quote
-        update = " ".join(map(quote, [sys.executable, str(TOOL), "--root", str(self.root), "update", "--to", "0.19.0",
-                                      "--no-start", "--manifest", str(self.manifest), "--gateway-binary", str(self.gateway)]))
+        update = " ".join(map(quote, self.update_command()))
         self.overleaf_login(f"{update}\necho $? > {quote(str(answer))}")
         self.assertEqual(answer.read_text(), "1\n")
         self.assertEqual(os.readlink(self.root / "current"), "releases/0.40.0")
 
-    def failed_update(self, old, new):
+    def failed_update(self, old, new, fault="health"):
+        """Update `old` to `new` with the new release failing as `fault` says."""
         self.assertEqual(self.install("--version", old), 0)
         verified = []
-        self.tool.verify_page = lambda entry: verified.append(entry["version"])
-        self.fake_services(lambda restarts: len(restarts) != 1)
+        def verify(entry):
+            verified.append(entry["version"])
+            if fault == "verify" and entry["version"] == new:
+                raise OSError("the page's scripts could not be read")
+        self.tool.verify_page = verify
+        self.fake_services(lambda restarts: fault != "health" or len(restarts) != 1)
+        record, restarted = self.tool.systemctl, []
+        def systemctl(*args, check=True):
+            record(*args, check=check)
+            if args[0] == "restart" and "lattice-browser-host.service" in args:
+                restarted.append(args)
+                if fault == "restart" and len(restarted) == 1:
+                    raise subprocess.CalledProcessError(1, ["systemctl", *args], stderr="no such unit")
+        self.tool.systemctl = systemctl
         self.assertEqual(self.run_tool("update", "--to", new, "--manifest", str(self.manifest), "--gateway-binary", str(self.gateway)), 1)
         self.assertEqual(os.readlink(self.root / "current"), f"releases/{old}")
+        self.assertEqual(len(restarted), 2)
         return verified
 
-    def test_a_failed_update_from_0_19_brings_its_page_rewrites_back(self):
-        self.assertEqual(self.failed_update("0.19.0", "0.40.0"), ["0.19.0"])
+    def assert_0_19_is_back(self):
         self.assertIn("current/squashfs-root/AppRun --browser-host\n", self.launcher())
         self.assertIn("--rewrite-loopback-page", self.gateway_unit())
 
-    def test_a_failed_update_from_0_40_stays_headless(self):
-        self.assertEqual(self.failed_update("0.40.0", "0.19.0"), ["0.40.0"])
+    def assert_0_40_is_back(self):
         self.assertIn("--browser-host --headless", self.launcher())
         self.assertNotIn("--rewrite-loopback-page", self.gateway_unit())
+
+    def test_a_failed_update_from_0_19_brings_its_page_rewrites_back(self):
+        self.assertEqual(self.failed_update("0.19.0", "0.40.0"), ["0.19.0"])
+        self.assert_0_19_is_back()
+
+    def test_a_failed_update_from_0_40_stays_headless(self):
+        self.assertEqual(self.failed_update("0.40.0", "0.19.0"), ["0.40.0"])
+        self.assert_0_40_is_back()
+
+    def test_an_update_from_0_19_whose_restart_errors_is_rolled_back(self):
+        self.failed_update("0.19.0", "0.40.0", fault="restart")
+        self.assert_0_19_is_back()
+
+    def test_an_update_from_0_40_whose_restart_errors_is_rolled_back(self):
+        self.failed_update("0.40.0", "0.19.0", fault="restart")
+        self.assert_0_40_is_back()
+
+    def test_an_update_from_0_19_whose_page_check_errors_is_rolled_back(self):
+        self.failed_update("0.19.0", "0.40.0", fault="verify")
+        self.assert_0_19_is_back()
+
+    def test_an_update_from_0_40_whose_page_check_errors_is_rolled_back(self):
+        self.failed_update("0.40.0", "0.19.0", fault="verify")
+        self.assert_0_40_is_back()
+
+    def test_a_rollback_that_fails_too_says_so(self):
+        self.assertEqual(self.install("--version", "0.19.0"), 0)
+        self.fake_services(lambda restarts: False)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(self.run_tool("update", "--to", "0.40.0", "--manifest", str(self.manifest),
+                                           "--gateway-binary", str(self.gateway)), 1)
+        self.assertIn("which is not healthy either", errors.getvalue())
 
     def test_warns_about_projects_in_hidden_folders(self):
         home = Path(self.temp.name) / "home"
