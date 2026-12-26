@@ -1,11 +1,11 @@
 # Lattice-web-ui
 
-This repository is a plugin for Lattice (leo1oel/lattice). It owns the
+This repository is a plugin for Lattice (lattice-writer/lattice). It owns the
 Lattice plugin, the Linux host kit, and the GitHub workflows that review and
 release them. The host kit runs Lattice's own Linux AppImage in browser-host
 mode, unmodified, behind `lattice-gateway`. It never carries a copy of
 Lattice's source. Changes that Lattice itself needs go upstream as small PRs
-(see leo1oel/lattice#1190).
+(see lattice-writer/lattice#1190).
 
 - Make a small commit for each independently reviewable change. Keep one
   implementation branch and at most one open PR per active issue.

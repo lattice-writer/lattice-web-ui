@@ -10,8 +10,9 @@ browser ── HTTPS (Tailscale Funnel/Serve, or Caddy) ── lattice-gateway �
 ```
 
 Lattice's Linux AppImage runs unmodified, in browser-host mode, on a private
-virtual display. `lattice-gateway` decides who reaches it and adapts it to a
-remote host without changing what you see.
+virtual display, headless and told the public address it is served on.
+`lattice-gateway` decides who reaches it and adapts it to a remote host without
+changing what you see.
 
 ## Requirements
 
@@ -21,7 +22,9 @@ remote host without changing what you see.
   Ubuntu's package into the host directory.
 - `dbus-run-session` (package `dbus`) and the WebKitGTK 4.1 runtime that Lattice
   uses (`libwebkit2gtk-4.1-0`).
-- bubblewrap (`bwrap`), for Lattice's Agent.
+- Optionally bubblewrap (`bwrap`). With it, Lattice sandboxes its Agent. Where
+  it is missing or blocked (Ubuntu 24.04's AppArmor can block it), the Agent
+  runs without the sandbox, and its panel says so.
 - TeX with `latexmk`. The agent CLIs (Claude Code, Codex) need to be signed in
   as the same user.
 - Tailscale on the host, or Caddy with a public hostname.
@@ -53,7 +56,7 @@ checks its SHA-256, and starts three systemd user services:
 | Service | What it runs |
 |---|---|
 | `lattice-display` | Xvfb on display `:99`, with no TCP listener |
-| `lattice-browser-host` | Lattice with `--browser-host`, in a scrubbed environment with its own session bus |
+| `lattice-browser-host` | Lattice with `--browser-host --headless`, in a scrubbed environment with its own session bus |
 | `lattice-gateway` | The gateway on the Tailscale sockets, plus `127.0.0.1:18490` and `:18491` for Caddy |
 
 ## Signing in
@@ -149,7 +152,10 @@ host, never on a browser device:
 ```
 
 This shares the host's hidden display over VNC on `127.0.0.1:5999` for one
-session, with a one-time password. It prints these steps:
+session, with a one-time password. A headless Lattice refuses the sign-in
+window, so the command first restarts Lattice without `--headless`, and
+restarts it headless again when the session ends. The workspace reconnects
+each time. It prints these steps:
 
 1. On your Mac, run `ssh -N -L 5999:127.0.0.1:5999 <host>`.
 2. Open `vnc://localhost:5999` in Screen Sharing.
@@ -157,16 +163,18 @@ session, with a one-time password. It prints these steps:
    and sign in in the window that appears.
 
 The session ends when you disconnect, or after 30 minutes. x11vnc is unpacked
-into the host directory if it is not installed.
+into the host directory if it is not installed. If the command is killed
+before it can restart Lattice (`kill -9`, a power cut), run it again and end
+the session: that restarts Lattice headless.
 
 ## What else the gateway does, invisibly
 
-- **Lattice's page.** Lattice 0.19 only starts at `http://127.0.0.1:18452`. The
-  gateway rewrites ten loopback-only expressions in its scripts as it forwards
-  them. Each pinned release lists the rewrites it needs, and `install` and
-  `update` refuse a release whose page differs. This goes away once Lattice
-  accepts a public origin
-  ([leo1oel/lattice#1190](https://github.com/leo1oel/lattice/issues/1190)).
+- **Lattice 0.19's page.** Lattice 0.40 takes the public address itself and
+  its page is served as it is. Lattice 0.19, kept for rollback, only starts at
+  `http://127.0.0.1:18452`: the gateway rewrites ten loopback-only expressions
+  in its scripts as it forwards them, and `install` and `update` refuse a
+  release whose page differs from the pin. On 0.19, Lattice also asks for new
+  tabs and dialogs through the host, and switching projects reloads the page.
 - **TeX packages.** Lattice has no one-click package install on Linux. When
   the owner clicks **Install** for a missing package, the gateway installs it
   with `tlmgr`. This needs a TeX tree the host user can write to, such as
@@ -217,7 +225,7 @@ updates itself this way. The kit it runs is kept in
 
 ```sh
 ./lattice-host status
-./lattice-host update --to 0.19.0   # a version pinned in lattice-releases.json
+./lattice-host update --to 0.40.0   # a version pinned in lattice-releases.json
 ./lattice-host rollback
 ```
 
@@ -235,12 +243,8 @@ the token.
 ## Known limits
 
 These come from Lattice, and are tracked in
-[leo1oel/lattice#1190](https://github.com/leo1oel/lattice/issues/1190).
+[lattice-writer/lattice#1190](https://github.com/lattice-writer/lattice/issues/1190).
 
-- **Switching projects reloads the page.** Lattice opens the project in a new
-  workspace, and the gateway sends the tab to it. Once
-  [#1206](https://github.com/leo1oel/lattice/pull/1206) is merged, Lattice
-  opens it in place, as a project tab.
 - **No terminal.** Lattice's terminal panel works only in its native window.
 - **Restarts.** If Lattice restarts, text typed in the last second before the
   restart is lost.

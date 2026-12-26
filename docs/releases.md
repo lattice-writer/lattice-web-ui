@@ -26,7 +26,7 @@ Actions artifact. Install from the release assets.
   with. Each pin is a version, its GitHub release URL and its SHA-256.
 
 Lattice itself is not rebuilt or modified. The host runs the AppImage that
-leo1oel/lattice publishes, after checking it against the pin.
+lattice-writer/lattice publishes, after checking it against the pin.
 
 ## Move a host to a new Lattice release
 
@@ -34,8 +34,8 @@ leo1oel/lattice publishes, after checking it against the pin.
    AppImage, compute its hash with `sha256sum`, and make it the `default`.
    Describe what you tried in the browser on that release.
    The **Browser host end to end** job proves the pin: it installs the
-   default release on Ubuntu with `lattice-host`, runs the gateway behind
-   HTTPS and runs `test/e2e/browser-host.e2e.mjs` in Chromium. It runs on the
+   previous release on Ubuntu with `lattice-host`, updates to the default one,
+   runs the gateway behind HTTPS and runs `test/e2e/browser-host.e2e.mjs` in Chromium. It runs on the
    PR, and the release build runs it again before a prerelease is published.
 2. Release the kit, as described below.
 3. On each host, extract the new kit and run `./lattice-host update`. Lattice

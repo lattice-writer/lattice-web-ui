@@ -9,7 +9,7 @@
   </p>
 </div>
 
-Lattice-web-ui is a plugin for [Lattice](https://github.com/leo1oel/lattice). It
+Lattice-web-ui is a plugin for [Lattice](https://github.com/lattice-writer/lattice). It
 runs the real Lattice on a Linux host, with your projects, TeX and agent CLIs, and
 lets the devices you pair open it in a browser. The browser talks to Lattice
 itself, so it gets what Lattice offers on Linux, minus the
@@ -87,7 +87,7 @@ and Serve, Overleaf, Caddy without Tailscale, updates and rollback.
 
 See the [contributing guide](CONTRIBUTING.md) for tests and pull requests, and
 the [release guide](docs/releases.md) for packaging and publishing. Report bugs
-in the editor itself to [Lattice](https://github.com/leo1oel/lattice/issues).
+in the editor itself to [Lattice](https://github.com/lattice-writer/lattice/issues).
 
 Versions up to 0.4.7 shipped a separate copy of the Lattice editor and server,
 built from `companion/*` snapshot tags. Starting with 0.5.0, the host runs

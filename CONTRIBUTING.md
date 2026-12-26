@@ -17,7 +17,7 @@ private hostnames, and project content from screenshots and logs.
   Plugins → Install from folder…** and select that directory to try it.
 - `gateway/` is the access gateway (Rust) and `host/` is `lattice-host`, which
   installs Lattice on a Linux host. The browser editor is Lattice itself:
-  report editor bugs to [leo1oel/lattice](https://github.com/leo1oel/lattice/issues).
+  report editor bugs to [lattice-writer/lattice](https://github.com/lattice-writer/lattice/issues).
 
 Run the tests from a full clone with the Rust toolchain from
 `rust-toolchain.toml`, Node 22, Python 3, Git, Bash, `zip`, `unzip` and `tar`.
@@ -51,9 +51,12 @@ sign-in, pairing, or saved state, explain how existing installs are affected.
 
 The **Browser host end to end** job runs on a pull request that touches
 `host/`, `gateway/`, `scripts/package.sh` or `test/e2e/`. It builds the host
-kit from the commit under test, installs the pinned Lattice on Ubuntu with
-`lattice-host`, fronts the gateway with HTTPS and runs
-`test/e2e/browser-host.e2e.mjs` in Chromium at desktop and phone sizes. Its
+kit from the commit under test, installs the previous Lattice pin on Ubuntu
+with `lattice-host`, updates to the default one, fronts the gateway with HTTPS
+and runs `test/e2e/browser-host.e2e.mjs` in Chromium at desktop and phone
+sizes, with a local stand-in for the Agent's model. It then shares the display
+as for Overleaf sign-in and rolls back. A new default pin moves both versions
+in `.github/workflows/host-e2e.yml`. Its
 result is part of `Lattice CI passed`. Its screenshots and service journals
 are in the run's artifact, with tokens and pairing links removed.
 
