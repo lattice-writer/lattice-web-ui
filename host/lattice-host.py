@@ -22,6 +22,7 @@ import contextlib
 import fcntl
 import glob
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -459,7 +460,7 @@ def lattice_healthy(timeout: float = 90.0, port: int = LATTICE_PORT) -> bool:
             with urllib.request.urlopen(request, timeout=3) as response:
                 if response.status == 200:
                     return True
-        except OSError:
+        except (OSError, http.client.HTTPException):
             pass
         time.sleep(1)
     return False
@@ -610,7 +611,7 @@ def gateway_version(port: int) -> str | None:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/__gateway/health", timeout=3) as response:
             return json.loads(response.read(1 << 16)).get("version")
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None
 
 
@@ -657,7 +658,7 @@ def start_release(root: Path, version: str, entry: dict | None = None) -> str | 
         verify_page(entry or json.loads((root / "releases" / version / "release.json").read_text()))
     except subprocess.CalledProcessError as error:
         return f"{' '.join(map(str, error.cmd))} failed: {(error.stderr or '').strip()}"
-    except (HostError, OSError, ValueError) as error:
+    except (HostError, OSError, ValueError, http.client.HTTPException) as error:
         return str(error)
     return None
 
