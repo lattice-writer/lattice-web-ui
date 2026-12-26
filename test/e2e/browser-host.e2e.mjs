@@ -11,54 +11,20 @@
 //   PLAYWRIGHT_CORE            path to playwright-core
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
-const origin = process.env.LATTICE_E2E_ORIGIN || "https://127.0.0.1:18491";
-const project = process.env.LATTICE_E2E_PROJECT;
+import * as workspace from "./workspace.mjs";
+import { activeProject, chromium, editReachesDisk, openProject, origin, project, signInAsOwner, waitForText } from "./workspace.mjs";
+
 const tailnet = process.env.LATTICE_E2E_TAILNET_ORIGIN;
-const root = process.env.LATTICE_HOST_ROOT || join(homedir(), ".local/share/lattice-host");
-const token = readFileSync(join(root, "access-token"), "utf8").trim();
 const shots = process.env.LATTICE_E2E_SHOTS;
 
 let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function context(options = {}) {
-  return browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, ...options });
-}
-
-async function signInAsOwner(page, next = "/") {
-  await page.goto(`${origin}/__gateway/login?next=${encodeURIComponent(next)}`);
-  // Owner sign-in sits in a disclosure, as on the v0.4.x landing page.
-  if (!(await page.locator("details").evaluate((node) => node.open))) await page.locator("summary").click();
-  await page.fill("#token", token);
-  await page.click("button[type=submit]");
-  await page.waitForURL(`${origin}${next}`);
-}
-
-/** Open a project from Lattice's own project menu: the gateway lists the
- *  host's projects there. The tab stays the same one. */
-async function openProject(page, at = origin, folder = project) {
-  const name = folder.split("/").filter(Boolean).at(-1);
-  if (new URL(page.url()).origin !== at) await page.goto(`${at}/`);
-  await page.locator(".cm-content").first().waitFor({ timeout: 40_000 });
-  await page.waitForTimeout(2500); // the gateway adds the projects to Lattice's recent list
-  const title = () => page.evaluate(() => document.body.innerText.split("\n")[0].trim());
-  if ((await title()) !== name) {
-    await page.locator("button", { hasText: await title() }).first().click();
-    await page.getByText(name, { exact: true }).first().click();
-    for (let i = 0; i < 80 && (await title()) !== name; i++) await page.waitForTimeout(250);
-    await page.locator(".cm-content").first().waitFor({ timeout: 40_000 });
-  }
-  assert.equal(await title(), name);
-  return name;
-}
+const context = (options) => workspace.context(browser, options);
 
 async function shot(page, name) {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
@@ -82,24 +48,13 @@ test("the owner opens a project, edits it, and the edit reaches the disk", { ski
   await signInAsOwner(page);
   const name = await openProject(page);
   await page.getByText(name, { exact: true }).first().waitFor();
-  const marker = `% edited through lattice-gateway ${Date.now()}`;
-  await page.locator(".cm-content").first().click();
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type(`\n${marker}`);
-  await page.keyboard.press("Control+s");
-  await assert.doesNotReject(async () => {
-    for (let i = 0; i < 40; i++) {
-      if (readFileSync(join(project, "main.tex"), "utf8").includes(marker)) return;
-      await page.waitForTimeout(250);
-    }
-    throw new Error("the edit never reached main.tex");
-  });
+  await editReachesDisk(page);
   await shot(page, "e2e-owner-edit");
   assert.deepEqual(errors, []);
   await ctx.close();
 });
 
-// LAWU-6: on a headless Lattice a project opens in the same tab, with no reload.
+// A headless Lattice opens a project in the same tab, with no reload.
 const second = process.env.LATTICE_E2E_SECOND;
 test("switching projects keeps the tab, with no reload, and keeps an unsaved line", { skip: (!project || !second) && "set LATTICE_E2E_PROJECT and LATTICE_E2E_SECOND" }, async () => {
   const ctx = await context();
@@ -107,36 +62,55 @@ test("switching projects keeps the tab, with no reload, and keeps an unsaved lin
   await signInAsOwner(page);
   await openProject(page);
   await page.evaluate(() => { window.__e2eSameTab = true; });
+  const main = join(project, "main.tex");
+  const other = join(second, "main.tex");
+  const otherText = readFileSync(other, "utf8");
   const marker = `% typed and not saved ${Date.now()}`;
   await page.locator(".cm-content").first().click();
   await page.keyboard.press("Control+End");
   await page.keyboard.type(`\n${marker}`);
-  await openProject(page, origin, second);
-  await openProject(page);
+  assert.ok(!readFileSync(main, "utf8").includes(marker), "the line is not saved yet when the switch starts");
+  await openProject(page, origin, second, { settle: false });
+  await openProject(page, origin, project, { settle: false });
   await page.locator(".cm-content", { hasText: marker }).first().waitFor({ timeout: 20_000 });
+  // Focus, not a click: what is typed next lands where the caret was left.
+  await page.locator(".cm-content").first().focus();
+  await page.keyboard.type(" and on");
+  await waitForText(page, main, `${marker} and on`);
+  assert.equal(readFileSync(other, "utf8"), otherText, "the other project was not written");
   assert.equal(await page.evaluate(() => window.__e2eSameTab), true, "the page never reloaded");
   assert.equal(ctx.pages().length, 1, "no second tab opened");
   await shot(page, "e2e-project-switch");
   await ctx.close();
 });
 
-// LAWU-6: the page is served unrewritten, so the PDF must still arrive through the gateway.
-test("a build draws the PDF", { skip: !project && "set LATTICE_E2E_PROJECT" }, async () => {
+// The page is served unrewritten, so the PDF must still arrive through the gateway.
+test("a build draws the new PDF", { skip: !project && "set LATTICE_E2E_PROJECT" }, async () => {
   const ctx = await context();
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await signInAsOwner(page);
   await openProject(page);
+  // A word no earlier PDF holds, so that a canvas left from before cannot pass.
+  const word = `Build${Date.now()}`;
+  await page.locator(".cm-line", { hasText: "\\end{document}" }).first().click();
+  await page.keyboard.press("Home");
+  await page.keyboard.insertText(`${word}\n\n`);
+  await page.keyboard.press("Control+s");
+  await waitForText(page, join(project, "main.tex"), word);
   // Lattice's own Linux check uses these: headers also hold an inert copy of the button.
-  await page.locator("button.trellis-build-button:not(.trellis-tools-reserve *)").first().click();
-  await page.locator('.pdfViewer .page[data-page-number="1"] canvas').first().waitFor({ timeout: 120_000 });
+  const build = page.locator("button.trellis-build-button:not(.trellis-tools-reserve *)").first();
+  await build.click();
+  await page.locator(".pdfViewer .textLayer", { hasText: word }).first().waitFor({ state: "attached", timeout: 120_000 });
+  await page.locator('.pdfViewer .page[data-page-number="1"] canvas').first().waitFor();
+  assert.equal(await build.evaluate((node) => node.classList.contains("is-failed")), false, "the build succeeded");
   await shot(page, "e2e-pdf");
   assert.deepEqual(errors, []);
   await ctx.close();
 });
 
-// LAWU-6: a headless Lattice opens links in a new tab; Phone and app stays in this one.
+// A headless Lattice opens links in a new tab; Phone and app stays in this one.
 test("the plugin's Phone and app address opens as a dialog in this tab", async () => {
   const ctx = await context();
   const page = await ctx.newPage();
@@ -255,8 +229,7 @@ test("another device opens the workspace used last, not the first one", { skip: 
   await signInAsOwner(phonePage);
   await phonePage.locator(".cm-content").first().waitFor({ timeout: 40_000 });
   await phonePage.waitForTimeout(1500);
-  const title = await phonePage.evaluate(() => document.body.innerText.split("\n")[0].trim());
-  assert.equal(title, name);
+  assert.equal(await activeProject(phonePage), name);
   await mac.close();
   await phone.close();
 });
@@ -265,13 +238,13 @@ test("the Agent loads from its own origin through the gateway", { skip: (!proces
   const agentOrigin = process.env.LATTICE_E2E_AGENT_ORIGIN;
   const ctx = await context();
   const page = await ctx.newPage();
-  // On the tailnet the owner needs no sign-in. The Agent refuses projects in hidden folders.
+  // On the tailnet the owner needs no sign-in.
   if (!tailnet) await signInAsOwner(page);
   await openProject(page, tailnet || origin);
   // The panel may already be open in this project's layout; Control+Alt+3 would then close it.
   if (!(await page.locator(".synara-frame-shell").count())) await page.keyboard.press("Control+Alt+3");
   await page.locator(".synara-frame-shell[data-ready]").first().waitFor({ timeout: 90_000 });
-  // LAWU-6: bubblewrap is optional. Without it the Agent runs, and says it is not sandboxed.
+  // bubblewrap is optional. Without it the Agent runs, and says it is not sandboxed.
   if (process.env.LATTICE_E2E_UNSANDBOXED) await page.locator(".agent-guard-notice").first().waitFor({ timeout: 10_000 });
   const frame = page.frameLocator(`iframe[src^="${agentOrigin}/"]`);
   await frame.getByRole("textbox").first().waitFor({ timeout: 40_000 });
